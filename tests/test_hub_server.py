@@ -383,6 +383,7 @@ class HubServerTest(unittest.TestCase):
         self.assertFalse(body["has_gemini_key"])
         self.assertFalse(body["has_key"])
         self.assertIsInstance(body["features"], list)
+        self.assertIn("toast", body["features"])
         self.assertEqual(self.get("/")[0], 200)
 
     def test_status_contract(self):
@@ -538,6 +539,42 @@ class HubServerTest(unittest.TestCase):
         self.assertEqual(self.luna.calls[-1][1]["settings"], {"pictureMode": "game"})
         self.assertEqual(self.post("/api/quick", {"action": "pic_a\"b"})[0], 400)
         self.assertEqual(self.post("/api/quick", {"action": ["x"]})[0], 400)
+
+    def test_toast(self):
+        status, body, _ = self.post("/api/toast", {"message": "  Timer fertig!  "})
+        self.assertEqual((status, body), (200, {"toast": "Timer fertig!", "success": True}))
+        self.assertEqual(self.luna.calls[-1],
+                         ("luna://com.webos.notification/createToast", {"message": "Timer fertig!"}))
+
+        self.luna.replies["luna://com.webos.notification/createToast"] = {"returnValue": False}
+        status, body, _ = self.post("/api/toast", {"message": "Erinnerung"})
+        self.assertEqual((status, body), (502, {"toast": "Erinnerung", "success": False}))
+
+        self.luna.replies["luna://com.webos.notification/createToast"] = {"returnValue": True}
+        for bad in ({}, {"message": ""}, {"message": "   \t\n  "}, {"message": None},
+                    {"message": 123}, {"message": True}, {"message": ["hi"]}, {"message": {"a": 1}}):
+            with self.subTest(bad=bad):
+                n = len(self.luna.calls)
+                status, body, _ = self.post("/api/toast", bad)
+                self.assertEqual((status, body), (400, {"success": False, "error": "Nachricht fehlt oder ist ungültig"}))
+                self.assertEqual(len(self.luna.calls), n)
+
+        long_msg = "  " + ("a" * 250) + "  "
+        status, body, _ = self.post("/api/toast", {"message": long_msg})
+        self.assertEqual(status, 200)
+        self.assertEqual(body, {"toast": "a" * 200, "success": True})
+        self.assertEqual(self.luna.calls[-1],
+                         ("luna://com.webos.notification/createToast", {"message": "a" * 200}))
+
+        self.write_env("GEMINI_TOKEN=s3cret-token\n")
+        status, body, _ = self.post("/api/toast", {"message": "Hi"}, client=LAN)
+        self.assertEqual((status, body), (401, {"error": "Missing or wrong X-Hub-Token"}))
+        status, body, _ = self.post("/api/toast", {"message": "Hi"}, client=LAN,
+                                    headers={"X-Hub-Token": "wrong"})
+        self.assertEqual((status, body), (401, {"error": "Missing or wrong X-Hub-Token"}))
+        status, body, _ = self.post("/api/toast", {"message": "Hi"}, client=LAN,
+                                    headers={"X-Hub-Token": "s3cret-token"})
+        self.assertEqual((status, body), (200, {"toast": "Hi", "success": True}))
 
     def test_audio_and_picture(self):
         status, body, _ = self.post("/api/audio/output", {"output": "denon"})

@@ -417,7 +417,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 "has_gemini_key": bool(get_api_key()),
                 "has_key": bool(get_api_key()),          # same name as in /api/status
                 "token_required": bool(_env_value("GEMINI_TOKEN")),
-                "features": ["state", "icon-etag", "smarthome-set", "long-enter", "weather-cache", "spotify-ambient"],
+                "features": ["state", "icon-etag", "smarthome-set", "long-enter", "weather-cache", "spotify-ambient", "toast"],
             })
         elif path == "/api/status":
             self._send_json({"has_key": bool(get_api_key()), "tv": LGTV.get_status_cached()})
@@ -595,6 +595,15 @@ class RequestHandler(BaseHTTPRequestHandler):
             res = fn() or {}
             ok = bool(res.get("success", False))
             self._send_json(dict(res, action=action, success=ok), 200 if ok else 502)
+
+        elif path == "/api/toast":
+            msg = req_data.get("message", "")
+            if not isinstance(msg, str) or not msg.strip():
+                return self._bad("Nachricht fehlt oder ist ungültig")
+            msg = msg.strip()[:200]
+            res = LGTV.toast(msg) or {}
+            ok = bool(res.get("success", False))
+            self._send_json({"toast": msg, "success": ok}, 200 if ok else 502)
 
         else:
             self._send_json({"error": "Nicht gefunden"}, 404)

@@ -46,7 +46,7 @@ Exceptions: smart-home routes answer `{"error": ...}`, `/api/command` answers `{
 ```json
 {"service": "Modern LG Hub Backend", "version": "2.2.0", "launcher_version": "3.8.2",
  "status": "online", "has_gemini_key": true, "has_key": true, "token_required": false,
- "features": ["state", "icon-etag", "smarthome-set", "long-enter", "weather-cache", "spotify-ambient"]}
+ "features": ["state", "icon-etag", "smarthome-set", "long-enter", "weather-cache", "spotify-ambient", "toast"]}
 ```
 Cheap; used by the watchdog (`90-gemini-controller.sh`) and the Android LAN discovery (looks for
 `LG Hub` in the body). `has_key` = `has_gemini_key` (added so both endpoints use one name).
@@ -165,6 +165,7 @@ All answer `200` with the action result unless noted. `success` mirrors luna `re
 | `/api/audio/toggle` | – | Denon (optical) ↔ TV speaker, same answer as above |
 | `/api/picture/mode` | `{"mode": "game"}` (`game, filmmaker, cinema, isf_dark, isf_bright, standard` or a raw webOS mode) | `{"action": "set_picture_mode", "mode": "filmMaker", "success": …}` |
 | `/api/quick` | `{"action": "…"}`: `vol_up, vol_down, mute, screen_off, screen_on, screen_toggle, audio_toggle, power_off, pc, home, pic_<mode>` | result + `action`, `success`; **502** when the TV refused (`success: false`); unknown → `400 {"success": false, "error": "Unbekannte Aktion: <action>"}` |
+| `/api/toast` | `{"message": "…"}` (non-empty string, trimmed, max 200 chars) | `{"toast": "…", "success": true}`; **502** when the TV refused (`success: false`); missing/empty/non-string → `400 {"success": false, "error": "Nachricht fehlt oder ist ungültig"}` |
 | `/api/smarthome/toggle` (alias `/api/smartthings/toggle`) | `{"deviceId": "…"}` (or `id`) | `{"status": "ok", "state": "on", "new_state": "on"}` or `{"status": "error", "error": "Schlafzimmer Bett nicht erreichbar (…)"}` (still HTTP 200; clients read `status`) |
 | `/api/smarthome/set` | `{"deviceId"\|"id", "state": "on"\|"off" (default "on"), "brightness": 10–100, "color": "#rrggbb", "kelvin": 2200–6500}`; colour wins over kelvin; values clamped; brightness/colour/kelvin only with "on" and only for WiZ | same as toggle; bad id → `400 {"error": "deviceId fehlt oder ist ungültig"}`, bad colour → 400; unknown device → `{"status": "error", "error": "Unbekanntes Gerät"}` |
 | `/api/command` | `{"prompt": "…", "history": [{"role": "user"\|"model", "text": "…"}]}` (prompt ≤ 2000 chars used, last 12 turns sent) | `{"text", "actions": [{"tool", "args", "result"}], "suggestions": [≤3], "prompt"}`; no key: `{"text", "actions": [], "needs_key": true}`; HTTP errors from Gemini: German `text` + `details` (Google's error body, key scrubbed); empty prompt → `400 {"text": "Leere Anfrage.", "actions": []}` |
