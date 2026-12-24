@@ -50,7 +50,7 @@ except Exception as _e:              # a broken optional feature must not take t
     spotify_ambient = None
     print(f"spotify_ambient not loaded: {_e}", file=sys.stderr)
 
-SERVER_VERSION = "2.4.0"
+SERVER_VERSION = "2.5.0"
 SERVICE_NAME = "Modern LG Hub Backend"     # the Android app's discovery looks for "LG Hub"
 PORT = int(os.environ.get("GEMINI_PORT", "8080"))
 BIND = os.environ.get("GEMINI_BIND", "0.0.0.0")
@@ -420,7 +420,8 @@ class RequestHandler(BaseHTTPRequestHandler):
                 "features": ["state", "icon-etag", "smarthome-set", "long-enter", "weather-cache", "spotify-ambient", "toast"],
             })
         elif path == "/api/status":
-            self._send_json({"has_key": bool(get_api_key()), "tv": LGTV.get_status_cached()})
+            self._send_json({"has_key": bool(get_api_key()), "tv": LGTV.get_status_cached(),
+                             "system": LGTV.get_system_load()})
         elif path == "/api/state":
             devices, age = _cached_devices()
             self._send_json({
