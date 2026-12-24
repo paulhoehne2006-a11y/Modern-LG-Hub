@@ -401,6 +401,32 @@ class HubServerTest(unittest.TestCase):
         self.assertTrue(t["success"])
         self._compare_fixture("status.json", body)
 
+    def test_status_tells_cpu_load(self):
+        stat = os.path.join(self.tmp, "stat")
+
+        def ticks(line):
+            with open(stat, "w") as f:
+                f.write(line + "\ncpu0 1 1 1 1\n")
+
+        clock = [1000.0]
+        with mock.patch.multiple(tv, IS_LOCAL=True, PROC_STAT=stat,
+                                 _load={"ticks": None, "at": 0.0, "percent": None}), \
+                mock.patch("tv.time.monotonic", lambda: clock[0]):
+            ticks("cpu  100 0 100 700 100 0 0 0 0 0")
+            self.assertIsNone(tv.LGTV.get_system_load()["cpu_percent"])
+            clock[0] += 3
+            ticks("cpu  125 0 105 760 110 0 0 0 0 0")                 # 30 busy of 100
+            self.assertEqual(tv.LGTV.get_system_load()["cpu_percent"], 30)
+            clock[0] += 0.2                                          # a second phone right after
+            self.assertEqual(tv.LGTV.get_system_load()["cpu_percent"], 30)
+            clock[0] += 600                                          # nobody looked for ten minutes
+            self.assertIsNone(tv.LGTV.get_system_load()["cpu_percent"])
+            os.remove(stat)
+            clock[0] += 3
+            self.assertIsNone(tv.LGTV.get_system_load()["cpu_percent"])
+        with mock.patch.object(tv, "IS_LOCAL", False):               # run on a PC: not the PC's values
+            self.assertEqual(self.get("/api/status")[1]["system"], {"cpu_percent": None})
+
     def test_status_is_shared_and_invalidated(self):
         self.get("/api/status")
         n = len(self.luna.calls)

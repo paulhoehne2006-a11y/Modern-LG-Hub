@@ -59,8 +59,11 @@ Cheap; used by the watchdog (`90-gemini-controller.sh`) and the Android LAN disc
         "audio": {"soundOutput": "external_optical", "volume": 23, "muted": false,
                   "is_denon_optical": true, "is_tv_speaker": false, "display_title": "Denon AVR-1803 (Optisch)"},
         "network": {"mac_addresses": {"eth0": "02:fc:00:00:00:01"}, "primary_mac": "02:fc:00:00:00:01"},
-        "success": true}}
+        "success": true},
+ "system": {"cpu_percent": 37 | null}}
 ```
+`system` (new in 2.5.0): load of all cores since the previous poll (`null` on the first poll after a
+pause of more than 30 s). There is no temperature: webOS has no `thermal_zone` sensors.
 `power` is webOS' `getPowerState.state` (`Active`, `Screen Off`, `Active Standby`, …, `Unknown` if
 the call failed); `current_app` is `Unknown` if unknown; `soundOutput` defaults to
 `external_optical` when the audio service does not answer. The four luna calls run in parallel;

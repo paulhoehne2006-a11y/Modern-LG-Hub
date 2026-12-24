@@ -206,6 +206,41 @@ _status_cache: Dict[str, Any] = {"data": None, "at": 0.0, "gen": 0}
 _pool = ThreadPoolExecutor(max_workers=6)   # only runs single luna calls (never nested)
 _net_cache: Dict[str, Any] = {}
 
+PROC_STAT = "/proc/stat"
+LOAD_MIN_GAP = 1.0          # s; pollers closer together than this share one value
+LOAD_MAX_GAP = 30.0         # s; a mean over a longer time says nothing about now
+_load_lock = threading.Lock()
+_load: Dict[str, Any] = {"ticks": None, "at": 0.0, "percent": None}
+
+
+def _cpu_ticks() -> Optional[Tuple[int, int]]:
+    """(busy, total) CPU time since boot, or None if the kernel does not tell."""
+    try:
+        with open(PROC_STAT, "r") as f:
+            fields = f.readline().split()
+        ticks = [int(x) for x in fields[1:9]]           # user nice system idle iowait irq softirq steal
+    except (OSError, ValueError):
+        return None
+    if fields[:1] != ["cpu"] or len(ticks) < 5:
+        return None
+    return sum(ticks) - ticks[3] - ticks[4], sum(ticks)
+
+
+def _cpu_percent() -> Optional[int]:
+    """Load of all cores since the previous poll; None on the first poll after a pause."""
+    with _load_lock:
+        now = time.monotonic()
+        age = now - _load["at"]
+        before = _load["ticks"]
+        if before and age < LOAD_MIN_GAP:
+            return _load["percent"]
+        ticks = _cpu_ticks()
+        percent = None
+        if ticks and before and age <= LOAD_MAX_GAP and ticks[1] > before[1]:
+            percent = max(0, min(100, round(100 * (ticks[0] - before[0]) / (ticks[1] - before[1]))))
+        _load.update(ticks=ticks, at=now, percent=percent)
+        return percent
+
 
 def _luna_many(calls: List[Tuple[str, dict]], timeout: int = 5) -> List[dict]:
     """Run several luna_call()s in parallel; results in the same order."""
@@ -487,6 +522,11 @@ class LGTV:
         """Turns the TV into standby."""
         res = luna_call("luna://com.webos.service.tvpower/power/powerOff", {})
         return {"action": "power_off", "success": res.get("returnValue", False)}
+
+    @staticmethod
+    def get_system_load() -> Dict[str, Optional[int]]:
+        """CPU load of the TV; None while unknown, and always when this runs on a PC."""
+        return {"cpu_percent": _cpu_percent() if IS_LOCAL else None}
 
     @staticmethod
     def get_network_info() -> Dict[str, Any]:
