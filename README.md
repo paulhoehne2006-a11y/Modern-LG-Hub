@@ -34,6 +34,7 @@ Designed for pure speed, zero bloat, elegant dark aesthetics, and seamless hardw
 - **🛡️ Hardened & Privacy-First**
   - Adware, analytics, and telemetry domains blocked (via the "Life's Good Without Spying" Homebrew app).
   - Insecure telnet daemon disabled by default; secure SSH key authentication only.
+  - The hub answers only devices in the home network. An optional password (`GEMINI_TOKEN`) keeps out the ones you don't trust, and the phone app says it only to a hub that proves it is the real one.
 
 ---
 

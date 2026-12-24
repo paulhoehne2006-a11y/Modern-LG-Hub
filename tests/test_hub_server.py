@@ -6,6 +6,8 @@ server sees can be faked per request with the X-Test-Client header (see _fake_cl
 
 Run: python3 -m unittest discover -s tests -p 'test_hub_*.py'   (or: pytest tests)
 """
+import hashlib
+import hmac
 import http.client
 import io
 import json
@@ -270,6 +272,40 @@ class HubServerTest(unittest.TestCase):
         status, body, _ = self.get("/api", client=LAN, headers={"X-Hub-Token": "s3cret-token"})
         self.assertTrue(body["token_required"])
         self.assertNotIn("s3cret-token", json.dumps(body))
+
+    def test_hub_proves_itself_before_anybody_says_the_token(self):
+        token = "ein-langes-Kennwort-4711"
+        self.write_env(f"GEMINI_TOKEN={token}\n")
+        challenge = "Zufall_vom-Handy-4711"
+        status, body, _ = self.get(f"/api?challenge={challenge}", client=LAN)
+        self.assertEqual(status, 200)
+        message = f"lg-hub:7f000001:{challenge}".encode()      # the address the client has called
+        self.assertEqual(body.pop("proof"), hmac.new(token.encode(), message, hashlib.sha256).hexdigest())
+        # a stranger learns that there is a hub, and nothing else
+        self.assertEqual(body, {"service": server.SERVICE_NAME, "version": server.SERVER_VERSION,
+                                "status": "online", "token_required": True})
+        for path, headers in (("/", {}), ("/api", {"X-Hub-Token": "wrong"})):
+            status, body, _ = self.get(path, client=LAN, headers=headers)
+            self.assertEqual((status, set(body)), (200, {"service", "version", "status", "token_required"}))
+        for client, headers in ((LAN, {"X-Hub-Token": token}), (LOOP, {})):
+            status, body, _ = self.get("/api", client=client, headers=headers)
+            self.assertIn("features", body)
+            self.assertNotIn("proof", body)
+        self.assertEqual(self.post("/api", {}, client=LAN)[0], 401)
+
+    def test_no_proof_for_nonsense_or_a_token_that_can_be_guessed(self):
+        good = "x" * 16
+        self.write_env("GEMINI_TOKEN=" + "k" * server.MIN_PROOF_TOKEN + "\n")
+        self.assertIn("proof", self.get("/api?challenge=" + good, client=LAN)[1])
+        for bad in ("", "kurz", "x" * 65, "mit%20Leerzeichen%20und%20mehr", good + "%0A"):
+            with self.subTest(bad=bad):
+                status, body, _ = self.get("/api?challenge=" + bad, client=LAN)
+                self.assertEqual(status, 200)
+                self.assertNotIn("proof", body)
+        for env in ("", "GEMINI_TOKEN=" + "k" * (server.MIN_PROOF_TOKEN - 1) + "\n"):
+            with self.subTest(env=env):
+                self.write_env(env)
+                self.assertNotIn("proof", self.get("/api?challenge=" + good, client=LAN)[1])
 
     def test_browser_post_needs_json(self):
         status, body, _ = self.request("POST", "/api/remote/key", raw=b'{"key":"UP"}', client=LAN,
