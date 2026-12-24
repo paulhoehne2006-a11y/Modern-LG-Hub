@@ -18,7 +18,9 @@ Access model:
   (.local, .lan, .fritz.box, ...; more via GEMINI_ALLOWED_HOSTS). This stops DNS-rebinding
   pages from reading the GET endpoints.
 - Optional shared secret: if GEMINI_TOKEN is set (environment or .env), every client except
-  the TV itself (loopback) must send it as header "X-Hub-Token".
+  the TV itself (loopback) must send it as header "X-Hub-Token". Only GET /api answers without
+  it, with little more than "here is a hub" and, for ?challenge=, a proof that this hub knows
+  the token. So a client can check whom it talks to before it says the token (_proof).
 - Limits: 64 KB request bodies, 10 s to send a request, 32 connections at once (24 from the
   LAN, so the launcher on the TV always gets through).
 """
@@ -50,7 +52,7 @@ except Exception as _e:              # a broken optional feature must not take t
     spotify_ambient = None
     print(f"spotify_ambient not loaded: {_e}", file=sys.stderr)
 
-SERVER_VERSION = "2.5.0"
+SERVER_VERSION = "2.6.0"
 SERVICE_NAME = "Modern LG Hub Backend"     # the Android app's discovery looks for "LG Hub"
 PORT = int(os.environ.get("GEMINI_PORT", "8080"))
 BIND = os.environ.get("GEMINI_BIND", "0.0.0.0")
@@ -59,8 +61,10 @@ SOCKET_TIMEOUT = 15          # s per socket read/write
 REQUEST_DEADLINE = 10.0      # s to send request line, headers and body
 MAX_CONNECTIONS = 32         # handler threads at once ...
 MAX_LAN_CONNECTIONS = 24     # ... of which LAN clients may use this many
+MIN_PROOF_TOKEN = 20         # characters; a proof made with a shorter token would let others guess it
 WEATHER_TTL = 600.0          # s; the launcher asks every 10 min
 WEATHER_STALE_OK = 3 * 3600  # s; serve the last good forecast this long if open-meteo fails
+INFO_PATHS = ("/", "/api")
 LAUNCHER_APPINFO = "/media/developer/apps/usr/palm/applications/com.custom.launcher/appinfo.json"
 
 _DEVICE_ID = re.compile(r"^[0-9A-Za-z-]{1,64}$")
@@ -69,6 +73,7 @@ _HDMI_ID = re.compile(r"^com\.webos\.app\.hdmi[1-4]$")
 _KEY_NAME = re.compile(r"^[A-Za-z0-9_]{1,32}$")
 _WORD = re.compile(r"^[A-Za-z0-9_]{1,40}$")
 _API_KEY = re.compile(r"^[A-Za-z0-9_\-]{10,200}$")
+_CHALLENGE = re.compile(r"[0-9A-Za-z_-]{16,64}")
 _LOCAL_ORIGIN = re.compile(r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$")
 _FILE_ORIGIN = re.compile(r"^(null|file://)$")
 _HOST_ORIGIN = re.compile(r"^https?://(?:\[([0-9A-Fa-f:.]+)\]|([0-9.]+))(?::\d+)?$")
@@ -298,13 +303,30 @@ class RequestHandler(BaseHTTPRequestHandler):
         if origin is not None and not _origin_allowed(origin, self._is_loopback()):
             self._send_json({"error": "Zugriff verweigert (Origin)"}, 403)
             return False
-        token = _env_value("GEMINI_TOKEN")
-        if token and not self._is_loopback():
-            given = self.headers.get("X-Hub-Token") or ""
-            if not hmac.compare_digest(given.encode("utf-8", "replace"), token.encode("utf-8", "replace")):
-                self._send_json({"error": "Missing or wrong X-Hub-Token"}, 401)
-                return False
+        is_info = self.command == "GET" and self.path.partition("?")[0] in INFO_PATHS
+        if not is_info and not self._knows_token():
+            self._send_json({"error": "Missing or wrong X-Hub-Token"}, 401)
+            return False
         return True
+
+    def _knows_token(self) -> bool:
+        token = _env_value("GEMINI_TOKEN")
+        if not token or self._is_loopback():
+            return True
+        given = self.headers.get("X-Hub-Token") or ""
+        return hmac.compare_digest(given.encode("utf-8", "replace"), token.encode("utf-8", "replace"))
+
+    def _proof(self, challenge: str) -> Optional[str]:
+        """Only a hub that knows the token can answer a random challenge like this. The own address
+        is part of it, so nobody else can pass the answer on as theirs."""
+        token = _env_value("GEMINI_TOKEN")
+        if len(token) < MIN_PROOF_TOKEN or not _CHALLENGE.fullmatch(challenge):
+            return None
+        addr = ipaddress.ip_address(self.connection.getsockname()[0].partition("%")[0])
+        if addr.version == 6 and addr.ipv4_mapped:
+            addr = addr.ipv4_mapped
+        message = f"lg-hub:{addr.packed.hex()}:{challenge}"
+        return hmac.new(token.encode("utf-8"), message.encode("ascii"), "sha256").hexdigest()
 
     def _send_cors_headers(self):
         origin = self.headers.get("Origin")
@@ -408,17 +430,24 @@ class RequestHandler(BaseHTTPRequestHandler):
 
     def _route_get(self, path: str, query: Optional[Dict[str, list]] = None):
         query = query or {}
-        if path in ("/", "/api"):
-            self._send_json({
+        if path in INFO_PATHS:
+            info = {
                 "service": SERVICE_NAME,
                 "version": SERVER_VERSION,
-                "launcher_version": launcher_version(),
                 "status": "online",
-                "has_gemini_key": bool(get_api_key()),
-                "has_key": bool(get_api_key()),          # same name as in /api/status
                 "token_required": bool(_env_value("GEMINI_TOKEN")),
-                "features": ["state", "icon-etag", "smarthome-set", "long-enter", "weather-cache", "spotify-ambient", "toast"],
-            })
+            }
+            if self._knows_token():
+                info.update({
+                    "launcher_version": launcher_version(),
+                    "has_gemini_key": bool(get_api_key()),
+                    "has_key": bool(get_api_key()),          # same name as in /api/status
+                    "features": ["state", "icon-etag", "smarthome-set", "long-enter", "weather-cache", "spotify-ambient", "toast"],
+                })
+            proof = self._proof(query.get("challenge", [""])[0])
+            if proof:
+                info["proof"] = proof
+            self._send_json(info)
         elif path == "/api/status":
             self._send_json({"has_key": bool(get_api_key()), "tv": LGTV.get_status_cached(),
                              "system": LGTV.get_system_load()})

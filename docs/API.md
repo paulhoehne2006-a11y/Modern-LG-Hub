@@ -3,7 +3,7 @@
 Backend: `gemini-tv-controller/server.py` (Python standard library only), runs as root on the TV,
 port **8080** (`GEMINI_PORT`), bound to all interfaces (`GEMINI_BIND`, default `0.0.0.0`).
 Clients: the launcher on the TV (`http://127.0.0.1:8080`, page origin `file://` → `Origin: null`)
-and the Android remote over the LAN. Backend version: `2.2.0` (`/api` → `version`); it is
+and the Android remote over the LAN. Backend version: `2.6.0` (`/api` → `version`); it is
 versioned separately from the launcher app (`launcher_version`, from the installed `appinfo.json`).
 
 All bodies are JSON (`application/json; charset=utf-8`). Responses carry `Cache-Control: no-store`
@@ -18,11 +18,26 @@ Checked in this order for every request (including `OPTIONS`):
 | Client address | loopback, private (RFC 1918 / ULA), or link-local; IPv4-mapped IPv6 is unwrapped | `403 {"error": "Zugriff verweigert"}` |
 | `Host` header | absent, an IP literal, `localhost`, a single-label name, a name ending in `.local .lan .home .fritz.box .internal .home.arpa .localdomain`, or listed in `GEMINI_ALLOWED_HOSTS` (comma separated) – stops DNS rebinding | `403 {"error": "Zugriff verweigert (Host)"}` |
 | `Origin` header (browsers) | `null` / `file://` **only from loopback** (the launcher; any web page can send `null` from a sandboxed iframe); `http(s)://localhost`, `127.0.0.1`, `[::1]` or a private IP, any port | `403 {"error": "Zugriff verweigert (Origin)"}` |
-| Token | if `GEMINI_TOKEN` is set: every non-loopback client sends header `X-Hub-Token` (constant-time compare) | `401 {"error": "Missing or wrong X-Hub-Token"}` (exact text; the Android discovery looks for `X-Hub-Token`) |
+| Token | if `GEMINI_TOKEN` is set: every non-loopback client sends header `X-Hub-Token` (constant-time compare). Only `GET /api` answers without it, with less (see there) | `401 {"error": "Missing or wrong X-Hub-Token"}` (exact text; the Android discovery looks for `X-Hub-Token`) |
 
 Without `GEMINI_TOKEN`, **every device in the LAN can use every endpoint** (keys, apps, power off,
 lamps, Gemini, storing a new Gemini key). That is the documented intent for a home network; set a
 token if the LAN has guests/IoT devices you don't trust.
+
+### Proof before token (new in 2.6.0)
+The token travels unencrypted, so a client should first find out whom it talks to: a phone in a
+foreign Wi-Fi may find something else at the address of the TV. It sends a random challenge, and
+only the real hub can answer it:
+
+`GET /api?challenge=<16–64 characters of 0-9 A-Z a-z _ ->` → `"proof": "<hex>"` =
+HMAC-SHA256(key = `GEMINI_TOKEN`, message = `lg-hub:<address>:<challenge>`)
+
+`<address>` is the IP address the client has called, as hex digits of its bytes (`192.168.1.20` →
+`c0a80114`). The hub takes it from its own socket, so nobody can pass on its answer from another
+address. The client computes the same value and sends `X-Hub-Token` only if both are equal.
+
+Whoever sees challenge and proof can try out tokens at home. So use a long random one; with fewer
+than 20 characters the hub gives no proof, and clients that insist on it stay locked out.
 
 Browser POSTs (any request with `Origin`) must use `Content-Type: application/json`, which forces a
 CORS preflight. Allowed origins get `Access-Control-Allow-Origin: <origin>`, methods `GET, POST,
@@ -44,13 +59,16 @@ Exceptions: smart-home routes answer `{"error": ...}`, `/api/command` answers `{
 
 ### `GET /api` (also `/`)
 ```json
-{"service": "Modern LG Hub Backend", "version": "2.2.0", "launcher_version": "3.8.2",
+{"service": "Modern LG Hub Backend", "version": "2.6.0", "launcher_version": "3.8.2",
  "status": "online", "has_gemini_key": true, "has_key": true, "token_required": false,
  "features": ["state", "icon-etag", "smarthome-set", "long-enter", "weather-cache", "spotify-ambient", "toast"]}
 ```
 Cheap; used by the watchdog (`90-gemini-controller.sh`) and the Android LAN discovery (looks for
 `LG Hub` in the body). `has_key` = `has_gemini_key` (added so both endpoints use one name).
 `launcher_version`, `has_key`, `token_required`, `features` are new in 2.2.0.
+
+Works without the token since 2.6.0, but then with `service`, `version`, `status` and
+`token_required` only. `?challenge=` adds `proof` (see "Proof before token").
 
 ### `GET /api/status`
 ```json
@@ -196,7 +214,7 @@ blocked answers all come back as German `text` (never an HTTP error). The key tr
 | `GEMINI_API_KEY` | Gemini key (also settable via `/api/key`) |
 | `GEMINI_MODEL` | model id (default `gemini-3.8-flash`) |
 | `GEMINI_TIMEOUT` | seconds per Gemini request, 3–55 (default 12) |
-| `GEMINI_TOKEN` | optional shared secret for LAN clients (`X-Hub-Token`) |
+| `GEMINI_TOKEN` | optional shared secret for LAN clients (`X-Hub-Token`), at least 20 random characters, e.g. from `python3 -c "import secrets; print(secrets.token_urlsafe(32))"` |
 | `GEMINI_ALLOWED_HOSTS` | extra `Host` names (comma separated), e.g. a DynDNS-free local name |
 | `TAPO_EMAIL`, `TAPO_PASSWORD` | TP-Link login for the KLAP handshake (`set-tapo.sh` writes them) |
 | `WEATHER_LAT`, `WEATHER_LON`, `WEATHER_TZ` | forecast location |
