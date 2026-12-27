@@ -1194,10 +1194,10 @@
     stage.hurry();                       // a picture that is still fading in must not run along with the cards
     if (key === bbKey && !billboardEl.classList.contains('out')) return;
     bbSeq++;                             // a change that was under way is outdated
-    prepTimer = setTimeout(() => {       // decode the next picture while the cards come to rest
+    prepTimer = setTimeout(() => {       // decode the next picture while the cards come to rest; a held key (every ~110 ms) decodes nothing
       const info = focusId === key && billboardInfo(key);
       if (info) stage.prepare(info.scene.scene);
-    }, 90);
+    }, 140);
     bbTimer = setTimeout(() => showBillboard(key, true), BB_REST_MS);
   }
 

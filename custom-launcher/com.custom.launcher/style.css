@@ -76,7 +76,7 @@ body.booting #stage { opacity: 0; transition: none; }
 .stage-layer { position: absolute; left: 0; top: 0; width: 1920px; height: 800px; transform-origin: 74% 42%; }
 
 /* ---------- fixed top: clock, top bar, billboard ---------- */
-#fixed { position: absolute; left: 0; top: 0; width: 1920px; height: var(--rows-top); padding: 0 var(--side); z-index: 2; }
+#fixed { position: absolute; left: 0; top: 0; width: 1920px; height: var(--rows-top); padding: 0 var(--side); z-index: 0; }   /* below #rows: text and cover share one layer, the shadow of the cover needs none of its own on top of the cards */
 
 #topbar { position: relative; display: flex; align-items: center; justify-content: space-between; height: 72px; margin-top: 44px; }
 #clockbox { display: flex; align-items: baseline; gap: 22px; }
@@ -221,9 +221,13 @@ body.booting #stage { opacity: 0; transition: none; }
   display: flex;
   gap: var(--gap);
   padding: 0 var(--side);
-  transition: transform .52s var(--slide);
+  transition: transform .52s var(--slide), opacity .28s ease;
   will-change: transform;
 }
+/* Rows below the focused one wait in the dark. A row fades as one: a fade per card made a layer of every card.
+   The focused row is fully opaque (the picture must not shine through), rows above fade as a whole (.past). */
+.row.cards .track { opacity: .6; }
+.row.cards.active .track, .row.cards.past .track { opacity: 1; }
 .row.cards .track > .card { flex: none; width: 264px; height: 148.5px; }
 .row[data-row="favs"] .track > .card { width: 312px; height: 175.5px; }
 .row.tiles .track { gap: 16px; }
@@ -232,12 +236,10 @@ body.booting #stage { opacity: 0; transition: none; }
 .card {
   position: relative;
   transform: translate3d(var(--dx, 0px), 0, 0) scale(var(--s, 1));
-  opacity: .6;                                /* rows below the focused one wait in the dark */
-  transition: transform .44s var(--spring), opacity .28s ease;
+  transition: transform .44s var(--spring);
   outline: none;
   --r: var(--radius);
 }
-.row.active .card { opacity: 1; }               /* fully opaque: the picture must not shine through */
 .card::after {                                /* focus ring */
   content: "";
   position: absolute;
@@ -302,7 +304,7 @@ body.booting #stage { opacity: 0; transition: none; }
 .dot.on { background: var(--ok); }
 
 /* ---------- smart home tiles: a lamp that is on fills its tile with its own light ---------- */
-.tile { flex: 1 1 0; min-width: 198px; max-width: 244px; height: 128px; --r: 24px; }   /* few devices: compact tiles, not one bar across the screen */
+.tile { flex: 1 1 0; min-width: 198px; max-width: 244px; height: 128px; --r: 24px; opacity: .6; transition: transform .44s var(--spring), opacity .28s ease; }   /* few devices: compact tiles, not one bar across the screen */
 .tile.focused { --s: 1.1; }
 .tile.pressed { --s: 1.05; }
 .tile .plate { background: var(--surface); }
@@ -338,6 +340,7 @@ body.booting #stage { opacity: 0; transition: none; }
 .tile.spotify:not(.on) .t-icon { color: #1ed760; }
 
 .tile.on { opacity: .84; }                      /* light that is on shows from every row */
+.row.active .tile, .row.past .tile { opacity: 1; }
 
 /* move mode */
 .card.moving { --s: 1.2; z-index: 4; animation: jiggle .28s ease-in-out infinite alternate; }
@@ -390,7 +393,7 @@ body.booting #stage { opacity: 0; transition: none; }
 #scrim {
   position: absolute;
   inset: 0;
-  z-index: 10;                                  /* above #rows (1) and #fixed (2) */
+  z-index: 10;                                  /* above #fixed (0) and #rows (1) */
   background:
     linear-gradient(0deg, rgba(0, 0, 0, .93) 0, rgba(0, 0, 0, .9) 43%, rgba(0, 0, 0, 0) 58%),
     linear-gradient(90deg, rgba(0, 0, 0, .95) 0, rgba(0, 0, 0, .9) 34%, rgba(0, 0, 0, 0) 56%);
@@ -698,3 +701,4 @@ body.gemini-open #rows, body.gemini-open #fixed { opacity: 0; visibility: hidden
 /* slow device (stage.js / app.js measure it): no large fades, no overshoot */
 body.lite { --spring: cubic-bezier(.2, .8, .2, 1); }
 body.lite .row, body.lite .row.past { transition: none; }
+body.lite .track { transition: transform .52s var(--slide); }
