@@ -1109,14 +1109,24 @@
       const left = g.xs[pos.c], right = left + g.ws[pos.c];
       let x = left - SIDE;
       if (byPointer && left - re.scrollX > 24) x = Math.max(re.scrollX, right - re.scrollX > VIEW_W - 24 ? right - VIEW_W + SIDE : 0);
-      x = Math.max(0, Math.min(g.maxScroll, x));
-      if (x !== re.scrollX || instant) {
-        re.scrollX = x;
-        if (instant) track.style.transition = 'none';
-        track.style.transform = x ? 'translate3d(' + (-x) + 'px,0,0)' : '';
-        if (instant) { void track.offsetWidth; track.style.transition = ''; }
-      }
+      slideRow(re, Math.max(0, Math.min(g.maxScroll, x)), instant);
     }
+  }
+
+  function slideRow(re, x, instant) {
+    if (x === re.scrollX && !instant) return;
+    re.scrollX = x;
+    if (instant) re.track.style.transition = 'none';
+    re.track.style.transform = x ? 'translate3d(' + (-x) + 'px,0,0)' : '';
+    if (instant) { void re.track.offsetWidth; re.track.style.transition = ''; }
+  }
+
+  // Home and Back: to the first card, every row starts at its beginning again
+  function goToStart() {
+    const first = firstId();
+    if (!first) return;
+    for (const re of rowEls.values()) slideRow(re, 0);
+    setFocus(first);
   }
 
   // The focused row sits right under the billboard; rows above slide away beneath it. Under the pointer the page
@@ -2534,9 +2544,7 @@
       okTimer = setTimeout(() => { if (okDown && mode === 'home') { okLong = true; pressed(false); openCardMenu(focusId); } }, HOLD_MS);
       return;
     }
-    // Back: to the top (this is the home screen, there is nothing further back)
-    const first = firstId();
-    if (first && focusId !== first) setFocus(first);
+    goToStart();                   // Back: to the top (this is the home screen, there is nothing further back)
   });
 
   document.addEventListener('keyup', e => {
@@ -2717,8 +2725,7 @@
     if (mode === 'menu') closeMenu();
     if (geminiModalOpen) closeGeminiModal();
     if (mode === 'move') endMove();
-    const first = firstId();
-    if (first) setFocus(first);
+    goToStart();
     homeStartUntil = Date.now() + 5000;   // until the user moves
   }
   document.addEventListener('visibilitychange', () => { if (document.hidden) resetKeys(); else onShown(); });

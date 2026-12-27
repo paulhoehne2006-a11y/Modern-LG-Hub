@@ -161,7 +161,6 @@ body.booting #stage { opacity: 0; transition: none; }
   background: rgba(38, 41, 49, .78);
   font-size: 20px; font-weight: 520; color: rgba(255, 255, 255, .92);
   white-space: nowrap; max-width: 460px; overflow: hidden; text-overflow: ellipsis;
-  font-variant-numeric: tabular-nums;
 }
 .bb-chip.warn { color: var(--bad); }
 .bb-chip-ico { width: 24px; height: 24px; flex: none; color: rgba(255, 255, 255, .8); }
@@ -464,7 +463,7 @@ body.menu-open #menu { transform: translate(0, -50%); opacity: 1; }
 .mi-line { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-width: 0; }
 .mi-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .mi-right { display: flex; align-items: center; gap: 12px; flex: none; max-width: 440px; }
-.mi-hint { font-size: 19px; color: rgba(255, 255, 255, .5); font-weight: 460; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; transition: color .15s ease; }
+.mi-hint { font-size: 19px; color: rgba(255, 255, 255, .5); font-weight: 460; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: color .15s ease; }
 .mi-hint:empty { display: none; }
 .mi-mark { width: 26px; height: 26px; flex: none; color: #fff; }
 .mi-mark svg { stroke-width: 2.6; }
@@ -566,7 +565,7 @@ body.screensaver #dim { opacity: 1; transition: opacity 2s ease; }
 body.screensaver #saver.on { opacity: 1; visibility: visible; transition: opacity 1.6s ease 1.6s; }
 #saver-box { position: absolute; left: 0; top: 0; white-space: nowrap; transition: opacity 1.2s ease; }
 #saver-box.gone { opacity: 0; }
-#saver-clock { font-size: 128px; font-weight: 300; font-stretch: 118%; letter-spacing: -4px; line-height: 1; color: rgba(255, 255, 255, .3); font-variant-numeric: tabular-nums; }
+#saver-clock { font-size: 128px; font-weight: 300; font-stretch: 118%; letter-spacing: -4px; line-height: 1; color: rgba(255, 255, 255, .3); }
 #saver-line { margin-top: 16px; font-size: 25px; color: rgba(255, 255, 255, .24); }
 
 /* ---------- Gemini assistant ---------- */
