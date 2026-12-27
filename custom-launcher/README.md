@@ -6,8 +6,8 @@ TV: LG OLED G4 (webOS 10.3.1, gerootet, Homebrew Channel), `root@<TV-IP>`
 
 | Pfad | Was |
 |---|---|
-| `com.custom.launcher/` | **Die App** (Quelltext). `index.html`, `style.css`, `app.js` = Oberfläche; `launcherd.py` = Root-Hilfsdienst; `appinfo.json`, `icon.png`; `data/` wird auf dem TV von `launcherd.py` erzeugt (bzw. lokal für die PC-Vorschau per `tools/mkdata.js`, nicht im Git) |
-| `com.custom.launcher_<version>_all.ipk` | Installationspaket, wird von `build-ipk.sh` erzeugt (nicht im Git). Aktuelle Version steht in `com.custom.launcher/appinfo.json` (3.9.0) |
+| `com.custom.launcher/` | **Die App** (Quelltext). `index.html`, `style.css`, `app.js` = Oberfläche; `stage.js` = das große Bild dahinter, `scenes/` = die fertigen Bilder; `fonts/` = Schrift Mona Sans; `launcherd.py` = Root-Hilfsdienst; `appinfo.json`, `icon.png`; `data/` wird auf dem TV von `launcherd.py` erzeugt (bzw. lokal für die PC-Vorschau per `tools/mkdata.js`, nicht im Git) |
+| `com.custom.launcher_<version>_all.ipk` | Installationspaket, wird von `build-ipk.sh` erzeugt (nicht im Git). Aktuelle Version steht in `com.custom.launcher/appinfo.json` |
 | `../gemini-tv-controller/` | Backend auf dem TV (`server.py`, Port 8080, im Heimnetz erreichbar für die Handy-App; Zugriffsmodell und alle Endpunkte in `../docs/API.md`): Gemini-Assistent, Smart-Home-Kacheln (WiZ/Tapo lokal im LAN), Wetter, OLED-aus |
 | `boot/99-custom-launcher` | Boot-Hook, wird auf dem TV nach `/var/lib/webosbrew/init.d/` kopiert |
 | `build-ipk.sh` | Baut das .ipk aus `com.custom.launcher/` |
@@ -15,7 +15,8 @@ TV: LG OLED G4 (webOS 10.3.1, gerootet, Homebrew Channel), `root@<TV-IP>`
 | `tools/tv.sh`, `luna.sh`, `key.sh`, `tvshot.sh` | Hilfen: Befehl auf dem TV (mit TTY), Luna-Aufruf, Fernbedienungstaste senden, TV-Bildschirmfoto |
 | `tools/cdp.sh` | Web-Inspector des TVs: JS in der Launcher-Seite ausführen, Tasten, Screenshots |
 | `tools/localshot.sh`, `mkdata.js` | Launcher am PC in einem Headless-Chromium/Edge rendern/bedienen (Vorschau mit eigenen lokalen TV-Daten; findet den Browser selbst, sonst `--browser` oder `LOCALSHOT_BROWSER`) |
-| `design/fixtures/`, `com.custom.launcher/data/` | Nicht im Git (lokale Dateien): vom TV exportierte App-Icons/Assets von Drittanbietern sowie LGs Systemschriften („LG Smart UI“, vom TV `/usr/share/fonts/`); auf dem PC ohne diese Dateien nutzt die Vorschau Ersatzschriften |
+| `tools/scenes/` | Shader (`*.glsl`) und `render.js`: daraus entstehen die Bilder in `com.custom.launcher/scenes/`. Nur nötig, wenn sich ein Motiv ändern soll |
+| `design/fixtures/`, `com.custom.launcher/data/` | Nicht im Git (lokale Dateien): vom TV exportierte App-Icons/Assets von Drittanbietern (LGs Systemschrift „LG Smart UI“ dient nur noch als Ersatz und liegt ebenfalls nicht im Git) |
 | `README.md` | diese Datei |
 
 Auf dem TV liegt:
@@ -60,6 +61,19 @@ Auf dem TV liegt:
    - **Backend**: `Origin: null` nur noch vom TV selbst (vorher konnte eine Webseite im Heimnetz den TV steuern), Schutz gegen DNS-Rebinding, Zeit- und Verbindungsgrenzen; `/api/status` parallel und 1 s geteilt; „Zuletzt“-Reihenfolge der Handy-App jetzt wirklich nach Nutzung; `.env` wird sicher geschrieben; Wetter-Ort per `WEATHER_LAT`/`WEATHER_LON`/`WEATHER_TZ`.
    - **launcherd**: Die `.off`-Datei stellt LGs Tastenfilter auch nach einem Absturz des Dienstes wieder her; Neustart von memchute mit Zeitlimit.
    - **Tests**: `python3 -m unittest discover -s tests -p 'test_hub_*.py'` (96 Tests), GitHub Actions in `.github/workflows/ci.yml`. Vor dem ersten Einsatz am TV prüfen: Launcher-Anfragen kommen von 127.0.0.1 mit `Origin: null` (sonst 403), Lampen-Regler mit echter WiZ, Frame-Zeiten beim Billboard-Wechsel.
+
+11. **Neues Design „Licht“** (4.0.0): Hinter allem liegt ein großes Bild, das zu dem gehört, was gerade fokussiert ist.
+   - **Was man sieht**: Apps bekommen ein abstraktes Motiv in ihren Farben, Lampen eine Leuchte in ihrer echten Farbe und Helligkeit, Räume mehrere Lampen, jede in ihrer Farbe. Das Wetter zeigt einen Himmel nach Wetterlage und Tageszeit (Tag, Dämmerung, Nacht; Sonnenstand für die Mitte Deutschlands, ohne Standort). Läuft Musik, zeigt Spotify Titel und Cover, das Bild nimmt die Farben des Covers an. Text, Bild und Farbe wechseln immer im selben Moment, 240 ms nachdem der Fokus ruht.
+   - **Bewegung**: Die fokussierte Karte federt auf 1,14×, Reihen blenden unter dem Billboard aus. Eine App wächst aus ihrer Karte auf den ganzen Schirm und schrumpft beim Zurückkommen wieder hinein. Karten übernehmen den Farbverlauf ihres Icons.
+   - **Smart Home**: Kacheln leuchten in der Farbe der Lampe und zeigen die Helligkeit als Balken. Das Farbmenü besteht aus Farbfeldern, die Regler färben das große Bild sofort mit. Weißtöne sehen jetzt weiß aus (4000 K war vorher pfirsichfarben).
+   - **Zeiger der Magic Remote**: Vorher wählte er in verschobenen Reihen die falsche Karte und ließ die Seite unter sich weglaufen. Jetzt bleibt stehen, worauf er zeigt; eine Reihe rückt nur nach, wenn die Karte abgeschnitten ist.
+   - **Bildschirmschoner**: Eine dunkle Uhr, die jede Minute woanders steht, nach 30 Minuten reines Schwarz. Unter „Mehr“ abschaltbar.
+   - **Wie die Bilder entstehen**: `node --experimental-websocket tools/scenes/render.js [Name …]` rechnet sie aus den Shadern (1920×800, zusammen 2,3 MB, liegen fertig im Git). Die meisten sind farblos: Rot-, Grün- und Blaukanal sind drei einzelne Lichter, die `stage.js` mit drei Farben mischt (`R²·c1 + G²·c2 + B²·c3`). Gespeichert sind Quadratwurzeln, damit dunkle Verläufe genug Stufen haben (sonst zeigt das OLED Blöcke). Beim Mischen kommt Rauschen unterhalb einer Stufe dazu, reines Schwarz bleibt 0. Dekodieren und Mischen laufen in einem Worker; startet er nicht, mischt die Seite selbst.
+   - **Regeln für das Tempo**: Bewegung nur über transform/opacity. Das Bild bewegt sich nie zusammen mit den Karten und wechselt erst, wenn der Fokus ruht. In Ruhe bleibt eine einzige Zeichenfläche übrig, nichts läuft endlos. Kein Schein hinter der fokussierten Karte, keine Maske über den laufenden Reihen, nie eine CSS-Variable auf `#page` (alles auf dem TV gemessen, siehe oben).
+   - **Messen auf dem TV**: `tools/cdp.sh eval 'window.__launcher.resetFrames()'`, durch die Reihen navigieren, dann `tools/cdp.sh eval 'JSON.stringify(window.__launcher.frames)'`. `median`/`p95`/`slow` sind Frame-Zeiten, `picture` die Millisekunden des letzten Bildes (Dekodieren und Mischen im Worker, Zeichnen in der Seite). Braucht mehr als ein Viertel der Frames über 45 ms, schaltet der Hub die Überblendungen von selbst ab (`lite`).
+   - **Schrift**: Mona Sans (SIL Open Font License, `fonts/OFL.txt`; unveränderte Dateien aus `@fontsource-variable/mona-sans`), Ersatz ist „LG Smart UI“.
+   - **Vorschau am PC**: `tools/localshot.sh "com.custom.launcher/index.html?code=71&hour=22" wait=2000 shot=schnee.png`. Weitere Schalter für Fehlerfälle, Wetter, Uhrzeit und Musik stehen in `app.js` („Query flags“). Mit dem Zeiger prüfen: `move=x,y`, `click=x,y`, `wheel=x,y,dy`.
+   - **Vor dem ersten Einsatz am TV prüfen**: Frame-Zeiten und `picture` wie oben, `window.__launcher.frames.picture.worker` ist `true`, Mona Sans wird geladen (`document.fonts.check('20px "Mona Sans"')`), Speicher bei offener App.
 
 ## Bedienung / Notausstieg
 

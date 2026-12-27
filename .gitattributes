@@ -4,6 +4,9 @@
 *.md text
 *.py text
 *.sh text
+*.glsl text
+*.webp binary
+*.woff2 binary
 
 COPYING text
 Makefile text

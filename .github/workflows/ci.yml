@@ -39,7 +39,7 @@ jobs:
           node-version: "22"
       - name: node --check
         run: |
-          for f in custom-launcher/com.custom.launcher/app.js custom-launcher/tools/*.js; do
+          for f in custom-launcher/com.custom.launcher/*.js custom-launcher/tools/*.js custom-launcher/tools/scenes/*.js; do
             node --check "$f"
           done
       - name: sh -n / bash -n

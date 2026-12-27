@@ -1,0 +1,19 @@
+{
+  "size": [1920, 800],
+  "quality": 0.95,
+  "light": {
+    "satin": {}, "silk": {}, "strands": {}, "pulse": {}, "horizon": {}, "beams": {}, "tunnel": {}, "bokeh": {}, "matrix": {},
+    "lamp": {}, "ring": {}, "rooms": {}, "spark": {}, "eclipse": {}
+  },
+  "colour": {
+    "prism": {},
+    "w-clear": { "shader": "sky", "cov": 0.36, "sunx": 0.80, "suny": 0.70, "mode": 0, "thick": 3.2, "seed": 5.3 },
+    "w-partly": { "shader": "sky", "cov": 0.46, "sunx": 0.93, "suny": 0.90, "mode": 0, "thick": 6, "seed": 8.7 },
+    "w-dusk": { "shader": "sky", "cov": 0.52, "sunx": 0.80, "suny": 0.44, "mode": 1, "thick": 5.5, "seed": 11.9 },
+    "w-cloud": { "shader": "sky", "cov": 0.60, "sunx": 0.78, "suny": 0.80, "mode": 2, "thick": 5, "seed": 6.1 },
+    "w-night": { "shader": "sky", "cov": 0.34, "sunx": 0.79, "suny": 0.66, "mode": 3, "thick": 3.4, "seed": 5.3 },
+    "w-nightcloud": { "shader": "sky", "cov": 0.50, "sunx": 0.79, "suny": 0.66, "mode": 3, "thick": 5, "seed": 9.4 },
+    "w-storm": { "shader": "sky", "cov": 0.60, "sunx": 0.74, "suny": 0.74, "mode": 4, "thick": 5, "seed": 4.4 },
+    "w-snow": { "shader": "snow" }, "w-fog": { "shader": "fog" }, "w-rain": { "shader": "rain" }
+  }
+}

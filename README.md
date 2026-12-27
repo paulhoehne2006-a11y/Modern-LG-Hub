@@ -8,9 +8,14 @@ Designed for pure speed, zero bloat, elegant dark aesthetics, and seamless hardw
 
 ## 🌟 Key Features
 
-- **⚡ Blazing Fast Performance (Rock-Solid 60 FPS)**
+- **🎨 A Picture for Everything You Focus**
+  - Every app, lamp, room and weather has its own large picture behind the text: apps in their brand colours, lamps in their real colour and brightness, the sky as it is outside, the cover of the song that plays.
+  - The focused card grows out of its row, apps open out of their card and shrink back into it.
+  - All pictures are rendered from the shaders in `custom-launcher/tools/scenes/`, no stock images and nobody's artwork.
+
+- **⚡ Blazing Fast Performance**
   - Replaces sluggish stock webOS menus with an ultra-lightweight, zero-bloat interface.
-  - Native CSS hardware acceleration with composite-only transforms and opacity (no laggy filters, zero frame drops).
+  - Native CSS hardware acceleration with composite-only transforms and opacity; pictures are decoded and mixed in a worker.
   - Instant micro-interactions and smooth focus transitions.
 
 - **🏠 Persistent Home Button Interception**
@@ -45,11 +50,14 @@ modern-lg-hub/
 ├── custom-launcher/
 │   ├── com.custom.launcher/     # Main webOS HTML5/CSS3 application
 │   │   ├── app.js               # Performance-optimized UI logic & navigation
+│   │   ├── stage.js             # The large picture behind the text: decoding, mixing, cross-fade
+│   │   ├── scenes/              # The finished pictures (rendered by tools/scenes)
+│   │   ├── fonts/               # Mona Sans (SIL Open Font License)
 │   │   ├── style.css            # Obsidian-dark, micro-typography styling
 │   │   ├── index.html           # Minimal DOM layout
 │   │   └── launcherd.py         # Root event daemon for Home interception & app sync
 │   ├── boot/                    # Boot-time init.d autostart scripts
-│   └── tools/                   # Deployment, CDP debugging & automation tools
+│   └── tools/                   # Deployment, CDP debugging, PC preview & picture rendering
 └── gemini-tv-controller/        # Local Python REST backend & AI assistant
     ├── server.py                # REST API (port 8080, LAN) for launcher + phone app, see docs/API.md
     ├── agent.py                 # Gemini assistant (tool calls)

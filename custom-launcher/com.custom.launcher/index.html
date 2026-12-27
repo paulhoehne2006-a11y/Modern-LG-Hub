@@ -4,20 +4,31 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=1920, height=1080">
   <title>Home Dashboard</title>
+  <link rel="preload" href="fonts/mona-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <div id="shift"><!-- moved by a few pixels periodically (OLED care) -->
-    <div id="page"><!-- fades/zooms when an app starts -->
+  <svg width="0" height="0" style="position: absolute" aria-hidden="true"><!-- colours of the weather icons -->
+    <defs>
+      <linearGradient id="wg-sun" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffe27a"/><stop offset="1" stop-color="#ffae1f"/></linearGradient>
+      <linearGradient id="wg-moon" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#b6c6f5"/></linearGradient>
+      <linearGradient id="wg-cloud" gradientUnits="userSpaceOnUse" x1="0" y1="6" x2="0" y2="43"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#c3d0e8"/></linearGradient>
+      <linearGradient id="wg-cloud2" gradientUnits="userSpaceOnUse" x1="0" y1="6" x2="0" y2="43"><stop offset="0" stop-color="#cfd9ea"/><stop offset="1" stop-color="#8a9ab8"/></linearGradient>
+      <linearGradient id="wg-dark" gradientUnits="userSpaceOnUse" x1="0" y1="6" x2="0" y2="43"><stop offset="0" stop-color="#aab6cf"/><stop offset="1" stop-color="#66738f"/></linearGradient>
+    </defs>
+  </svg>
 
-      <!-- rows (Zuletzt & Favoriten, Smart Home, categories); built by app.js, slide up under the billboard -->
-      <!-- the colour light continuing below the billboard, behind the rows (static, painted once per change) -->
-      <div id="glow-low"></div>
+  <div id="shift"><!-- moved by a few pixels periodically (OLED care) -->
+    <div id="page">
+
+      <!-- the picture for whatever is focused (stage.js); lies behind everything and never moves with the cards -->
+      <div id="stage" aria-hidden="true"></div>
+
+      <!-- rows (Zuletzt & Favoriten, Smart Home, categories); built by app.js, slide up and fade under the billboard -->
       <div id="rows"><div id="scroller"></div></div>
 
-      <!-- fixed top: clock, pills and the billboard describing the focused card -->
+      <!-- fixed top: clock, top bar and the billboard describing the focused card -->
       <div id="fixed">
-        <div id="glow-top"></div><!-- colour light behind the billboard logo -->
         <header id="topbar" class="reveal" style="--d: 0ms">
           <div id="clockbox">
             <div id="clock"><span id="hh">--</span><span id="colon">:</span><span id="mm">--</span></div>
@@ -25,33 +36,28 @@
           </div>
           <div id="pills">
             <div id="weather" class="pill" role="button" aria-label="Wetter">
-              <span class="pill-icon" id="w-icon"></span>
-              <span class="pill-text"><span class="pill-title" id="w-temp">--°</span><span class="pill-sub" id="w-sub">Musterstadt</span></span>
+              <span class="pill-icon" id="w-icon"></span><span class="pill-title" id="w-temp">--°</span><span class="pill-sub" id="w-sub">Wetter</span>
             </div>
             <div id="gemini-badge" class="pill gemini" role="button" aria-label="Gemini KI-Assistent">
-              <span class="pill-icon" id="g-icon"></span>
-              <span class="pill-text"><span class="pill-title">Gemini</span><span class="pill-sub">Fragen &amp; Steuern</span></span>
+              <span class="pill-icon" id="g-icon"></span><span class="pill-title">Gemini</span>
             </div>
             <div id="audio-badge" class="pill audio" role="button" aria-label="Audioausgabe">
-              <span class="pill-icon" id="audio-icon"></span>
-              <span class="pill-text"><span class="pill-title" id="audio-title">Audio</span><span class="pill-sub" id="audio-sub">Ausgabe</span></span>
+              <span class="pill-icon" id="audio-icon"></span><span class="pill-title" id="audio-title">Audio</span><span class="pill-sub" id="audio-sub">Ausgabe</span>
             </div>
           </div>
         </header>
-        <section id="billboard" class="reveal" style="--d: 60ms" aria-live="polite">
-          <div id="bb-content">
-            <div id="bb-text">
-              <div id="bb-kicker"></div>
-              <div id="bb-title"></div>
-              <div id="bb-desc"></div>
-              <div id="bb-meta"></div>
-              <div id="bb-keys"></div>
-            </div>
-            <div id="bb-logo"><img alt="" draggable="false"><span class="bb-icon"></span></div>
+        <section id="billboard" class="reveal" style="--d: 80ms" aria-live="polite">
+          <div id="bb-text">
+            <div id="bb-kicker"><span id="bb-icon"></span><span id="bb-kicker-text"></span></div>
+            <div id="bb-title"></div>
+            <div id="bb-desc"></div>
+            <div id="bb-meta"></div>
+            <div id="bb-days"></div>
+            <div id="bb-keys"></div>
           </div>
+          <div id="bb-cover" aria-hidden="true"><img alt="" draggable="false"></div>
         </section>
       </div>
-      <div id="fixed-fade" aria-hidden="true"></div>
     </div>
   </div>
 
@@ -62,8 +68,13 @@
     <div id="menu-hint"></div>
   </div>
 
+  <!-- an app starts out of its card: a plate in the card's colours grows to the whole screen, the icon on top of it -->
+  <div id="launch" aria-hidden="true"><div id="launch-plate"></div></div>
+  <div id="launch-art" aria-hidden="true"><img alt=""><span></span></div>
+
   <div id="toast" role="status" aria-live="polite"></div>
   <div id="dim" aria-hidden="true"></div>
+  <div id="saver" aria-hidden="true"><div id="saver-box"><div id="saver-clock"></div><div id="saver-line"></div></div></div>
 
   <!-- Gemini assistant (remote only: tiles + follow-up suggestions, no typing) -->
   <div id="gemini-modal" class="gm" style="display: none;" role="dialog" aria-modal="true" aria-label="Gemini">
@@ -81,6 +92,7 @@
     </div>
   </div>
 
+  <script src="stage.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
