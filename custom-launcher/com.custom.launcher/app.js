@@ -2255,7 +2255,7 @@
     if (JSON.stringify(a) === before) return;
     renderTiles();
     if (itemIdOf(focusId || '') === SPOTIFY && bbKey === focusId) {
-      const now = nowPlaying(), next = !!(last && now && last.name + last.cover !== now.name + now.cover);
+      const id = song => (song ? song.name + song.cover : ''), next = id(last) !== id(nowPlaying());
       if (next) heading = 'right';                                 // another song: it comes in like the next card would
       showBillboard(bbKey, next);
     }
