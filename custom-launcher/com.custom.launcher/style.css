@@ -123,10 +123,12 @@ body.booting #light { opacity: 0; transition: none; }
 #bb-kicker { display: flex; align-items: center; gap: 14px; height: 44px; font-size: 24px; white-space: nowrap; }
 #bb-badge { position: relative; width: 44px; height: 44px; border-radius: 11px; overflow: hidden; flex: none; background: var(--ground, #22252c); box-shadow: 0 0 0 1px rgba(255, 255, 255, .14); }
 #bb-badge img { position: absolute; left: 50%; top: 50%; height: var(--art, 72%); aspect-ratio: 1; object-fit: contain; transform: translate(-50%, -50%); }
-#bb-badge.none, #bb-app:empty { display: none; }
+#bb-badge.none, #bb-app:empty, #bb-logo:empty { display: none; }
+#bb-logo { flex: none; }
+#bb-logo canvas { display: block; }
 #bb-app { font-size: 26px; font-weight: 600; letter-spacing: -.3px; color: #fff; }
 #bb-note { color: rgba(255, 255, 255, .74); overflow: hidden; text-overflow: ellipsis; }
-#bb-app:not(:empty) + #bb-note:not(:empty)::before { content: ""; display: inline-block; width: 5px; height: 5px; border-radius: 50%; background: rgba(255, 255, 255, .5); margin-right: 14px; vertical-align: 5px; }
+#bb-logo:not(:empty) ~ #bb-note:not(:empty)::before, #bb-app:not(:empty) + #bb-note:not(:empty)::before { content: ""; display: inline-block; width: 5px; height: 5px; border-radius: 50%; background: rgba(255, 255, 255, .5); margin-right: 14px; vertical-align: 5px; }
 
 #bb-title { display: flex; align-items: center; margin-top: 6px; font-size: var(--fs, 92px); font-weight: 600; letter-spacing: -.032em; line-height: 1.12; color: #fff; white-space: nowrap; }
 #bb-title > span { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; padding-bottom: .05em; }
@@ -206,7 +208,7 @@ body.booting #light { opacity: 0; transition: none; }
   box-shadow: 0 34px 64px -12px rgba(0, 0, 0, .55), inset 0 0 0 1px rgba(255, 255, 255, .12), inset 0 2px 0 rgba(255, 255, 255, .18);
   overflow: hidden;
 }
-.ob-icon img { position: absolute; left: 50%; top: 50%; height: var(--art, 72%); aspect-ratio: 1; object-fit: contain; transform: translate(-50%, -50%); }
+.ob-icon img, .ob-icon canvas { position: absolute; left: 50%; top: 50%; height: var(--art, 72%); aspect-ratio: 1; object-fit: contain; transform: translate(-50%, -50%); }
 .ob-icon svg { position: absolute; left: 78px; top: 78px; width: 144px; height: 144px; stroke-width: 1.5; color: var(--c, #fff); }
 .ob-cover { width: 360px; height: 360px; margin: -180px 0 0 -180px; border-radius: 26px; overflow: hidden; background: #000; box-shadow: 0 34px 64px -12px rgba(0, 0, 0, .6); }
 .ob-cover::after { content: ""; position: absolute; inset: 0; border-radius: 26px; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .13); }
@@ -295,9 +297,9 @@ body.booting #light { opacity: 0; transition: none; }
   pointer-events: none;
 }
 /* the icon brings its own ground: its left and right edge melt into the plate, which has the same colours at the same height */
-.bleed .art, .ob-icon.bleed img, #bb-badge.bleed img { -webkit-mask-image: linear-gradient(90deg, transparent, #000 8%, #000 92%, transparent); mask-image: linear-gradient(90deg, transparent, #000 8%, #000 92%, transparent); }
+.bleed .art, .ob-icon.bleed :is(img, canvas), #bb-badge.bleed img { -webkit-mask-image: linear-gradient(90deg, transparent, #000 var(--soft), #000 calc(100% - var(--soft)), transparent); mask-image: linear-gradient(90deg, transparent, #000 var(--soft), #000 calc(100% - var(--soft)), transparent); }
 .card.badge .art { border-radius: 22%; box-shadow: 0 8px 20px rgba(0, 0, 0, .45); }
-.ob-icon.badge img, #bb-badge.badge img { height: 100%; }
+.ob-icon.badge :is(img, canvas), #bb-badge.badge img { height: 100%; }
 
 /* inputs and utility cards carry their text on the plate */
 .card.input .plate, .card.util .plate { background: rgba(255, 255, 255, .11); }
@@ -395,9 +397,9 @@ body.booting #light { opacity: 0; transition: none; }
   color: #fff;
   pointer-events: none;
 }
-#launch-art img { width: 100%; height: 100%; object-fit: contain; }
-#launch-art.bleed img, #launch-art.badge img { border-radius: 22%; }
-#launch-art img:not([src]), #launch-art span:empty { display: none; }
+#launch-art img, #launch-art canvas { width: 100%; height: 100%; object-fit: contain; }
+#launch-art:is(.bleed, .badge) :is(img, canvas) { border-radius: 22%; }
+#launch-art img:not([src]), #launch-art canvas[width="0"], #launch-art span:empty { display: none; }
 #launch-art span { position: absolute; inset: 60px; }
 
 /* ---------- menu (long-press OK) ---------- */

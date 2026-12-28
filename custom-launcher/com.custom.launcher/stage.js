@@ -244,6 +244,111 @@
       return { bitmap: await bitmapOf(c), w: size.w, h: size.h };
     }
 
+    /* ---- an icon, larger than its file ---- */
+    // Icons are flat artwork: simply enlarged, their edges get soft. Here every pixel lies between the darkest and the
+    // brightest colour close to it, and is pushed towards one of the two: edges stay narrow, slow changes stay slow.
+    function enlarge(data, w, h, W, H) {         // RGBA in and out
+      const src = new Float32Array(w * h * 4), k = Math.max(W / w, H / h), steep = 1 + Math.max(0, k - 1) * 1.35;
+      for (let i = 0; i < src.length; i += 4) { const a = data[i + 3] / 255; for (let q = 0; q < 3; q++) src[i + q] = data[i + q] * a; src[i + 3] = data[i + 3]; }
+      const close = pick => {                    // the smallest or largest value among a pixel and those around it
+        const one = new Float32Array(src.length), both = new Float32Array(src.length);
+        for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w * 4; x++, i++) one[i] = pick(src[i], src[x > 3 ? i - 4 : i], src[x < w * 4 - 4 ? i + 4 : i]);
+        for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w * 4; x++, i++) both[i] = pick(one[i], one[y ? i - w * 4 : i], one[y < h - 1 ? i + w * 4 : i]);
+        return both;
+      };
+      const cubic = t => [-0.5 * t + t * t - 0.5 * t * t * t, 1 - 2.5 * t * t + 1.5 * t * t * t, 0.5 * t + 2 * t * t - 1.5 * t * t * t, -0.5 * t * t + 0.5 * t * t * t], linear = t => [0, 1 - t, t, 0];
+      const taps = (len, LEN, kernel) => Array.from({ length: LEN }, (_, i) => { const g = (i + 0.5) / LEN * len - 0.5, b = Math.floor(g); return { at: [-1, 0, 1, 2].map(d => clamp(b + d, 0, len - 1)), k: kernel(g - b) }; });
+      const scale = (from, kernel) => {
+        const wide = new Float32Array(W * h * 4), out = new Float32Array(W * H * 4), tx = taps(w, W, kernel), ty = taps(h, H, kernel);
+        for (let y = 0, o = 0; y < h; y++) for (let x = 0; x < W; x++) {
+          const { at: [a, b, c, d], k: [ka, kb, kc, kd] } = tx[x], r = y * w;
+          for (let q = 0; q < 4; q++) wide[o++] = from[(r + a) * 4 + q] * ka + from[(r + b) * 4 + q] * kb + from[(r + c) * 4 + q] * kc + from[(r + d) * 4 + q] * kd;
+        }
+        for (let y = 0, o = 0; y < H; y++) {
+          const { at, k: [ka, kb, kc, kd] } = ty[y], [a, b, c, d] = at.map(r => r * W * 4);
+          for (let x = 0; x < W * 4; x++) out[o++] = wide[a + x] * ka + wide[b + x] * kb + wide[c + x] * kc + wide[d + x] * kd;
+        }
+        return out;
+      };
+      const up = scale(src, cubic), low = scale(close(Math.min), linear), high = scale(close(Math.max), linear), out = new Uint8ClampedArray(W * H * 4);
+      const value = i => { const span = high[i] - low[i]; if (span < 1) return up[i]; const t = clamp((clamp((up[i] - low[i]) / span, 0, 1) - 0.5) * steep + 0.5, 0, 1); return low[i] + span * t * t * (3 - 2 * t); };
+      for (let i = 0; i < out.length; i += 4) {
+        const a = value(i + 3);
+        if (a < 1) continue;
+        for (let q = 0; q < 3; q++) out[i + q] = value(i + q) * 255 / a;
+        out[i + 3] = a;
+      }
+      return out;
+    }
+
+    /* ---- the logo of an icon without its ground ---- */
+    // px: the icon as w x h RGBA, standing on one colour. Every pixel is a mixture of logo and ground: how much of it is
+    // logo shows against the strongest colour close by, and what is left without the ground is its colour.
+    // Returns { w, h, data }, cropped. null: no single ground, nothing on it, or too dark for a dark page.
+    function logoOf(px, w, h) {
+      const NEAR = 3, edge = [[], [], []];
+      const side = i => { if (px[i + 3] > 200) for (let k = 0; k < 3; k++) edge[k].push(px[i + k]); };
+      for (let x = 0; x < w; x++) { side(x * 4); side(((h - 1) * w + x) * 4); }
+      for (let y = 0; y < h; y++) { side(y * w * 4); side((y * w + w - 1) * 4); }
+      const count = edge[0].length;
+      if (count < (w + h) * 1.6) return null;
+      const ground = edge.map(l => l.slice().sort((a, b) => a - b)[count >> 1]);
+      let same = 0;
+      for (let i = 0; i < count; i++) if (ground.every((c, k) => Math.abs(edge[k][i] - c) < 20)) same++;
+      if (same < count * 0.94) return null;
+
+      const away = new Uint8Array(w * h);          // how far a pixel is from the ground
+      for (let i = 0; i < away.length; i++) away[i] = Math.max(Math.abs(px[i * 4] - ground[0]), Math.abs(px[i * 4 + 1] - ground[1]), Math.abs(px[i * 4 + 2] - ground[2]));
+      const most = (from, step, len, lines, next) => {        // the largest value close by, along one direction
+        const to = new Uint8Array(from.length);
+        for (let l = 0; l < lines; l++) for (let i = 0; i < len; i++) {
+          let m = 0;
+          for (let k = Math.max(0, i - NEAR); k <= Math.min(len - 1, i + NEAR); k++) m = Math.max(m, from[l * next + k * step]);
+          to[l * next + i * step] = m;
+        }
+        return to;
+      };
+      const strong = most(most(away, 1, w, h, w), w, h, w, 1), out = new Uint8ClampedArray(w * h * 4);
+      let x0 = w, y0 = h, x1 = -1, y1 = -1, ink = 0, dark = 0;
+      for (let y = 0, i = 0; y < h; y++) {
+        for (let x = 0; x < w; x++, i++) {
+          const a = clamp((away[i] - 6) / (Math.max(60, strong[i]) * 0.94 - 6), 0, 1);
+          if (a < 0.02) continue;
+          const c = ground.map((g, k) => clamp((px[i * 4 + k] - (1 - a) * g) / a, 0, 255));
+          out.set([c[0], c[1], c[2], a * 255], i * 4);
+          if (a < 0.3) continue;
+          if (x < x0) x0 = x; if (x > x1) x1 = x;
+          if (y < y0) y0 = y; if (y > y1) y1 = y;
+          ink += a;
+          if (Math.max(...c) < 110) dark += a;
+        }
+      }
+      if (x1 < 0 || dark > ink * 0.1) return null;
+      const cw = x1 - x0 + 1, ch = y1 - y0 + 1, data = new Uint8ClampedArray(cw * ch * 4);
+      for (let y = 0; y < ch; y++) data.set(out.subarray(((y0 + y) * w + x0) * 4, ((y0 + y) * w + x0 + cw) * 4), y * cw * 4);
+      return { w: cw, h: ch, data };
+    }
+
+    // the whole icon in a square, as large as it fits. room: {w, h, area}: only its logo, as lettering of that size
+    async function iconAt(blob, size, room, px) {
+      const bmp = await createImageBitmap(blob), x = canvas(bmp.width, bmp.height).getContext('2d', { willReadFrequently: true });
+      x.drawImage(bmp, 0, 0);
+      const all = { w: bmp.width, h: bmp.height, data: x.getImageData(0, 0, bmp.width, bmp.height).data }, from = room ? logoOf(all.data, all.w, all.h) : all;
+      bmp.close();
+      if (!from) return { page: null };
+      const full = size / Math.max(from.w, from.h), to = room ? logoSize(from.w, from.h, room) : { w: from.w * full, h: from.h * full }, w = Math.round(to.w * px), h = Math.round(to.h * px);
+      const c = room ? canvas(w, h) : canvas(size * px, size * px), y = c.getContext('2d'), left = (c.width - w) >> 1, top = (c.height - h) >> 1;
+      if (w > from.w * 1.05) y.putImageData(new ImageData(enlarge(from.data, from.w, from.h, w, h), w, h), left, top);
+      else {
+        const s = canvas(from.w, from.h);
+        s.getContext('2d').putImageData(new ImageData(from.data, from.w, from.h), 0, 0);
+        y.imageSmoothingQuality = 'high';
+        y.drawImage(s, left, top, w, h);
+      }
+      const bitmap = await bitmapOf(c);
+      return room ? { page: null, letters: { bitmap, w: to.w, h: to.h } } : { page: bitmap };
+    }
+
     /* ---- one page ---- */
     const bitmapOf = c => (c.transferToImageBitmap ? c.transferToImageBitmap() : createImageBitmap(c));
 
@@ -285,7 +390,10 @@
     // job: { px, picture, focus, logo, letters: {w, h, area} } a film or a photo
     //      { px, cover, at: {x, y, w, h}, radius }             a song: the light of its cover, and the cover itself
     //      { px, sources }                                     an icon, lamps
+    //      { px, icon, size }                                  not a page: the icon of an app, enlarged
+    //      { px, icon, letters: {w, h, area} }                 only its logo; no letters come back if it has none
     async function paint(job) {
+      if (job.icon) return iconAt(job.icon, job.size, job.letters, job.px);
       if (job.sources) return { page: await bitmapOf(lightCanvas(colourLight(job.sources))), dialog: dialog(job.sources[0].rgb) };
       const bmp = await createImageBitmap(job.picture || job.cover), small = smallOf(bmp), main = roomColour(small), ground = dialog(main, main.vivid);
       if (job.cover) {
@@ -305,7 +413,7 @@
       return { page: await bitmapOf(c), letters: job.logo ? await lettering(job.logo, job.letters, job.px).catch(() => null) : null, dialog: ground };
     }
 
-    return { GW, GH, SMALL, place, opacityAt, seen, shades, dialog, roomColour, pictureLight, colourLight, develop, logoSize, inkOf, paint };
+    return { GW, GH, SMALL, place, opacityAt, seen, shades, dialog, roomColour, pictureLight, colourLight, develop, logoSize, inkOf, enlarge, logoOf, paint };
   }
 
   /* ---------- finished pages, the ones used last ---------- */
@@ -428,25 +536,26 @@
       c.getContext('bitmaprenderer', { alpha: !opaque }).transferFromImageBitmap(bitmap);
       return c;
     }
-    const free = page => { for (const c of [page.canvas, page.cover, page.letters]) if (c) { c.width = 1; c.height = 1; } };
+    const free = page => { for (const c of [page.canvas, page.cover, page.letters]) if (c && !c.isConnected) { c.width = 1; c.height = 1; } };
 
     const shelf = createShelf(MEMORY, free);
-    // job: { key, picture | cover | sources, ... }, pictures as URLs
+    // job: { key, picture | cover | sources | icon, ... }, pictures as URLs
     async function make(job) {
       const old = shelf.get(job.key);
       if (old) return old;
-      const files = await Promise.all([job.picture, job.cover, job.logo].map(url => (url ? load(url) : null)));
-      if ((job.picture && !files[0]) || (job.cover && !files[1])) return null;
-      const made = await paint(Object.assign({}, job, { px, picture: files[0], cover: files[1], logo: files[2] }));
-      const page = { key: job.key, canvas: canvasOf(made.page, 'page-light', true), cover: made.cover ? canvasOf(made.cover, 'page-cover', true) : null, letters: null, dialog: 'rgb(' + made.dialog.join(',') + ')' };
+      const [picture, cover, icon, logo] = await Promise.all([job.picture, job.cover, job.icon, job.logo].map(url => (url ? load(url) : null)));
+      if ((job.picture && !picture) || (job.cover && !cover) || (job.icon && !icon)) return null;
+      const made = await paint(Object.assign({}, job, { px, picture, cover, icon, logo }));
+      const page = { key: job.key, canvas: made.page && canvasOf(made.page, icon ? 'page-icon' : 'page-light', !icon), cover: made.cover ? canvasOf(made.cover, 'page-cover', true) : null, letters: null, dialog: made.dialog ? 'rgb(' + made.dialog.join(',') + ')' : '' };
       if (made.letters) { page.letters = canvasOf(made.letters.bitmap, 'page-letters', false); page.letters.style.width = made.letters.w.toFixed(1) + 'px'; page.letters.style.height = made.letters.h.toFixed(1) + 'px'; }
-      page.size = page.canvas.width * page.canvas.height * 4 + (page.cover ? page.cover.width ** 2 * 4 : 0) + (page.letters ? page.letters.width * page.letters.height * 4 : 0);
+      page.size = [page.canvas, page.cover, page.letters].reduce((sum, c) => sum + (c ? c.width * c.height * 4 : 0), 0);
       api.times = { key: job.key, ms: made.ms || 0, worker: !!worker };
       if (!job.passing) shelf.put(job.key, page);
       return page;
     }
-    // A light needs no file: it does not wait behind a picture that is still on its way.
-    const pictures = createQueue(make), lights = createQueue(make), queueOf = job => (job.sources ? lights : pictures);
+    // A light needs no file: it does not wait behind a picture that is still on its way. An icon belongs to a light:
+    // both are wanted at the same time.
+    const pictures = createQueue(make), lights = createQueue(make), icons = createQueue(make), queueOf = job => (job.icon ? icons : job.sources ? lights : pictures);
 
     let shown = null, fade = null;
     function settle() {                          // end of a change: one page is left
@@ -459,7 +568,7 @@
       get shown() { return shown ? shown.key : ''; },
       ready: key => shelf.get(key),
       page(job) { const p = shelf.get(job.key); return p ? Promise.resolve(p) : queueOf(job).want(job); },
-      prepare(jobs) { const open = jobs.filter(j => j && !shelf.has(j.key)); for (const q of [pictures, lights]) q.prepare(open.filter(j => queueOf(j) === q)); },
+      prepare(jobs) { const open = jobs.filter(j => j && !shelf.has(j.key)); for (const q of [pictures, lights, icons]) q.prepare(open.filter(j => queueOf(j) === q)); },
       // heading: the direction the focus went, 'stay' for a change in the same place ('' : replaced at once)
       show(page, heading) {
         if (!page || (shown && shown.canvas === page.canvas)) return;

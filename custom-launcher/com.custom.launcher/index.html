@@ -51,7 +51,7 @@
         </header>
         <section id="billboard" class="reveal" style="--d: 80ms" aria-live="polite">
           <div id="bb-text">
-            <div id="bb-kicker"><span id="bb-badge"><img alt="" draggable="false"></span><b id="bb-app"></b><span id="bb-note"></span></div>
+            <div id="bb-kicker"><span id="bb-logo" role="img"></span><span id="bb-badge"><img alt="" draggable="false"></span><b id="bb-app"></b><span id="bb-note"></span></div>
             <div id="bb-title"></div>
             <div id="bb-desc"></div>
             <div id="bb-meta"></div>
@@ -74,7 +74,7 @@
 
   <!-- an app starts out of its card: a plate in the card's colours grows to the whole screen, the icon on top of it -->
   <div id="launch" aria-hidden="true"><div id="launch-plate"></div></div>
-  <div id="launch-art" aria-hidden="true"><img alt=""><span></span></div>
+  <div id="launch-art" aria-hidden="true"><img alt=""><canvas width="0" height="0"></canvas><span></span></div>
 
   <div id="toast" role="status" aria-live="polite"></div>
   <div id="dim" aria-hidden="true"></div>
@@ -96,6 +96,7 @@
     </div>
   </div>
 
+  <script src="icons.js"></script>
   <script src="stage.js"></script>
   <script src="app.js"></script>
 </body>

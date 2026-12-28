@@ -258,3 +258,85 @@ test('a picture that cannot be had answers with null, and the next one is painte
   await w.finish('B');
   assert.strictEqual(await b, 'B');
 });
+
+/* ---- an icon, larger than its file ---- */
+// a grey picture w x h, valueAt(x, y) -> 0..255, enlarged to W x H; returns the values
+const larger = (w, h, W, H, valueAt) => {
+  const data = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i += 4) data.set([valueAt(x, y), valueAt(x, y), valueAt(x, y), 255], i);
+  const out = painter.enlarge(data, w, h, W, H);
+  return (x, y) => out[(y * W + x) * 4];
+};
+const crossing = (row, W, level) => { for (let x = 1; x < W; x++) if (row(x) >= level) return x - 1 + (level - row(x - 1)) / (row(x) - row(x - 1)) + 0.5; return NaN; };
+
+test('an enlarged icon keeps sharp edges, and they stay where they are', () => {
+  const at = larger(48, 48, 80, 80, x => (x < 20 ? 0 : x === 20 ? 128 : 255)), row = x => at(x, 40);       // a soft pixel between black and white
+  const width = crossing(row, 80, 230) - crossing(row, 80, 25);
+  assert.ok(width < 1.7, 'from dark to light within ' + width.toFixed(2) + ' px');
+  const middle = crossing(row, 80, 127.5), want = 20.5 * 80 / 48;
+  assert.ok(Math.abs(middle - want) < 0.35, middle + ' instead of ' + want);
+  assert.ok(row(0) === 0 && row(79) === 255);
+});
+
+test('an enlarged icon gets no steps where its colour changes slowly, and no rims', () => {
+  const at = larger(48, 48, 80, 80, x => 40 + x * 4);
+  for (let x = 4; x < 76; x++) assert.ok(Math.abs(at(x, 40) - (40 + ((x + 0.5) * 48 / 80 - 0.5) * 4)) < 2.5, x + ': ' + at(x, 40));
+  const line = larger(48, 48, 80, 80, (x, y) => (y === 24 ? 200 : 60));
+  let low = 255, high = 0;
+  for (let y = 0; y < 80; y++) { low = Math.min(low, line(40, y)); high = Math.max(high, line(40, y)); }
+  assert.ok(low >= 60 && high <= 200 && high > 185, low + '..' + high);
+});
+
+test('an enlarged icon without a ground keeps its colour up to its edge', () => {
+  const data = new Uint8ClampedArray(32 * 32 * 4);
+  for (let y = 0, i = 0; y < 32; y++) for (let x = 0; x < 32; x++, i += 4) if (x >= 12) data.set([240, 200, 40, 255], i);         // elsewhere transparent black
+  const out = painter.enlarge(data, 32, 32, 56, 56);
+  let seen = 0;
+  for (let x = 0; x < 56; x++) {
+    const [r, g, b, a] = out.slice((28 * 56 + x) * 4, (28 * 56 + x) * 4 + 4);
+    if (a < 20) continue;
+    seen++;
+    assert.ok(Math.abs(r - 240) < 14 && Math.abs(g - 200) < 14 && Math.abs(b - 40) < 14, x + ': ' + [r, g, b, a]);
+  }
+  assert.ok(seen > 30 && seen < 40);
+});
+
+/* ---- the logo of an icon without its ground ---- */
+const N = 96, WHITE = [255, 255, 255], RED = [229, 9, 20];
+// an icon: colourAt(x, y) -> [r, g, b] or [r, g, b, a], x and y in pixels
+const icon = colourAt => {
+  const data = new Uint8ClampedArray(N * N * 4);
+  for (let y = 0, i = 0; y < N; y++) for (let x = 0; x < N; x++, i += 4) { const c = colourAt(x, y); data.set(c.length > 3 ? c : [...c, 255], i); }
+  return data;
+};
+const within = (v, a, b) => v >= a && v < b;
+const like = (a, b, d = 6) => a.every((v, k) => Math.abs(v - b[k]) <= d);
+// lettering with soft edges: how much of a pixel it covers -> the pixel on that ground
+const blend = (ink, ground, a) => ink.map((v, k) => v * a + ground[k] * (1 - a));
+const bar = (ink, ground) => icon((x, y) => (!within(y, 40, 56) || !within(x, 15, 81) ? ground : blend(ink, ground, x === 15 || x === 80 ? 0.5 : 1)));
+
+test('a logo is cut out of its ground, cropped, in its own colour', () => {
+  for (const [ink, ground] of [[RED, WHITE], [WHITE, [0, 52, 128]], [[30, 215, 96], [25, 20, 20]]]) {
+    const logo = painter.logoOf(bar(ink, ground), N, N);
+    assert.deepStrictEqual([logo.w, logo.h], [66, 16]);
+    const at = (x, y) => [...logo.data.slice((y * logo.w + x) * 4, (y * logo.w + x) * 4 + 4)];
+    assert.ok(like(at(33, 8), [...ink, 255]), String(at(33, 8)));
+    const soft = at(0, 8);
+    assert.ok(like(soft.slice(0, 3), ink, 12), 'no trace of the ground in a soft edge: ' + soft);
+    assert.ok(soft[3] > 90 && soft[3] < 190, 'half covered: ' + soft[3]);
+  }
+});
+
+test('thin and pale parts of a logo stay', () => {
+  const data = icon((x, y) => (within(y, 40, 56) && within(x, 10, 40) ? WHITE : y === 48 && within(x, 40, 86) ? [120, 150, 190] : [0, 52, 128]));
+  const logo = painter.logoOf(data, N, N);
+  assert.strictEqual(logo.w, 76);
+  assert.ok(logo.data[(8 * logo.w + 70) * 4 + 3] > 200);
+});
+
+test('no logo without one ground, without anything on it, or if it could not be seen on a dark page', () => {
+  assert.strictEqual(painter.logoOf(icon((x, y) => (y < 48 ? WHITE : [0, x * 2, 255])), N, N), null);
+  assert.strictEqual(painter.logoOf(icon(() => WHITE), N, N), null);
+  assert.strictEqual(painter.logoOf(bar([25, 25, 25], WHITE), N, N), null);
+  assert.strictEqual(painter.logoOf(icon((x, y) => (Math.hypot(x - 48, y - 48) < 30 ? [255, 255, 255, 255] : [0, 0, 0, 0])), N, N), null);
+});

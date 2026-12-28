@@ -82,11 +82,12 @@
     [WETTER_APP]: '14-Tage-Vorhersage und Regenradar', [MORE]: 'Ausgeblendete Apps, Hauptraum, Einstellungen', [LIVE_TV]: 'Fernsehempfang'
   };
 
-  // The light of an app: [main, second]. Apps not listed here shine in the colours of their icon.
+  // The light of an app: [main, second]. Apps not listed here, and those whose icon has changed its colour since, shine
+  // as their icon does.
   const APP_LIGHT = {
-    netflix: ['#e50914'], amazon: ['#1a98ff', '#3a5dff'], 'com.disney.disneyplus-prod': ['#1c50ff', '#19c3ff'], 'youtube.leanback.v4': ['#ff1f1f', '#ff5a1f'],
+    netflix: ['#e50914'], amazon: ['#1a98ff', '#3a5dff'], 'com.disney.disneyplus-prod': ['#13c4e6', '#1ce0b4'], 'youtube.leanback.v4': ['#ff1f1f', '#ff5a1f'],
     'com.skygo.app.de.q': ['#2f6bff', '#c43cff'], 'com.wow.app': ['#2b4dff', '#8a3dff'], paramountplus: ['#1f6bff', '#2aa0ff'], 'ard.mediathek': ['#1f7bff', '#19c3ff'], zdf: ['#ff7a1a', '#ff3d2e'],
-    'com.netrtl.tvnow': ['#ff8a1a', '#ff2e5a'], joyn: ['#8a3dff', '#ff3d8a'], 'de.telekom.magentatv': ['#ff1f9a', '#a01aff'], 'spotify-beehive': ['#1ed760', '#00c9a7'],
+    'com.netrtl.tvnow': ['#1f4dff', '#00b4ac'], joyn: ['#00c8ff', '#1fe6a0'], 'de.telekom.magentatv': ['#ff1f9a', '#a01aff'], 'spotify-beehive': ['#1ed760', '#00c9a7'],
     'com.microsoft.xbox': ['#3fe04a', '#0a9a6a'], [LIVE_TV]: ['#4f8cff', '#8a5bff'], [MORE]: ['#7f93bb', '#56648a']
   };
   const INPUT_LIGHT = ['#3a7bff', '#5a5aff'];
@@ -500,125 +501,22 @@
   }
 
   /* ------------------------------------------------------------------ */
-  /* Icon analysis: decide how an icon sits on its card                   */
-  /*   bleed  uniform opaque edge -> card takes the icon's own colour      */
-  /*   glyph  transparent icon    -> icon on a brand-coloured card         */
-  /*   badge  busy opaque edge    -> icon as a rounded tile on a dark card */
-  /* and the one or two strongest hues of the artwork: the light it gives  */
+  /* Icons: how one sits on its card, and the light it gives (icons.js)   */
   /* ------------------------------------------------------------------ */
+  const { lum, sat, rgb, parseColor, hsvHex, toLight } = window.Icons;
   const analysisCache = new Map();
-  const lum = ([r, g, b]) => (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
-  const sat = ([r, g, b]) => (Math.max(r, g, b) - Math.min(r, g, b)) / 255;
-  const rgb = c => 'rgb(' + c.map(Math.round).join(',') + ')';
-
-  function parseColor(str) {
-    if (!str) return null;
-    const m = /^#?([0-9a-f]{6}|[0-9a-f]{3})$/i.exec(String(str).trim());
-    if (!m) return null;
-    let h = m[1];
-    if (h.length === 3) h = h.split('').map(ch => ch + ch).join('');
-    return [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16));
-  }
-
-  // bounding box (fractions of the icon) of the pixels that belong to the artwork
-  function contentBox(px, N, test) {
-    let x0 = N, y0 = N, x1 = -1, y1 = -1;
-    for (let y = 0; y < N; y++) {
-      for (let x = 0; x < N; x++) {
-        const i = (y * N + x) * 4;
-        if (test(px[i], px[i + 1], px[i + 2], px[i + 3], y)) {
-          if (x < x0) x0 = x; if (x > x1) x1 = x;
-          if (y < y0) y0 = y; if (y > y1) y1 = y;
-        }
-      }
-    }
-    return x1 < 0 ? { cw: 1, ch: 1 } : { cw: (x1 - x0 + 1) / N, ch: (y1 - y0 + 1) / N };
-  }
-  // percent of the card height the (square) icon image should get so its artwork looks equally big everywhere
-  function artScale(box) {
-    const H = Math.min(0.46 / Math.max(box.ch, 0.05), 1.0 / Math.max(box.cw, 0.05), 0.95);
-    return Math.round(Math.max(H, 0.45) * 100);
-  }
-
-  // the one or two strongest hues of an image, as pure light: [main, second or null], or null for grey artwork
-  function paletteOf(px) {
-    const N = 24, bins = Array.from({ length: N }, () => ({ w: 0, c: [0, 0, 0] }));
-    for (let i = 0; i < px.length; i += 4) {
-      if (px[i + 3] < 128) continue;
-      const c = [px[i], px[i + 1], px[i + 2]], s = sat(c);
-      if (s < 0.2) continue;
-      const b = bins[Math.floor(hueOf(c) / 360 * N) % N], k = s * s;
-      b.w += k;
-      for (let j = 0; j < 3; j++) b.c[j] += c[j] * k;
-    }
-    const near = (a, b) => Math.min(Math.abs(a - b), N - Math.abs(a - b));
-    const pull = i => bins.reduce((sum, b, j) => sum + (near(i, j) <= 1 ? b.w : 0), 0);
-    let one = 0;
-    for (let i = 1; i < N; i++) if (pull(i) > pull(one)) one = i;
-    if (pull(one) < 3) return null;
-    const colorAt = i => {
-      const sum = [0, 0, 0]; let w = 0;
-      bins.forEach((b, j) => { if (near(i, j) <= 1) { w += b.w; for (let k = 0; k < 3; k++) sum[k] += b.c[k]; } });
-      return toLight(sum.map(v => v / w));
-    };
-    let two = -1;
-    for (let i = 0; i < N; i++) if (near(i, one) >= 3 && pull(i) > pull(one) * 0.18 && (two < 0 || pull(i) > pull(two))) two = i;
-    return [colorAt(one), two < 0 ? null : colorAt(two)];
-  }
-
-  // An icon whose left and right side have the same colours, row by row, goes on over the whole card: nine colours from
-  // top to bottom. null: its edge is too busy for that
-  function groundOf(at, N) {
-    const mean = p => [0, 1, 2].map(k => p.reduce((s, q) => s + q[k], 0) / p.length), steps = [];
-    let bad = 0;
-    for (let i = 0; i < N; i++) {
-      const l = [0, 1, 2].map(x => at(x, i)).filter(p => p[3] > 200), r = [N - 3, N - 2, N - 1].map(x => at(x, i)).filter(p => p[3] > 200);
-      if (!l.length || !r.length) { steps.push(null); if (i > N * 0.12 && i < N * 0.88) bad++; continue; }
-      const a = mean(l), b = mean(r);
-      if (a.some((v, k) => Math.abs(v - b[k]) > 26)) bad++;
-      steps.push(a.map((v, k) => (v + b[k]) / 2));
-    }
-    if (bad > N * 0.08) return null;
-    const near = i => { for (let d = 0; d < N; d++) { if (steps[i - d]) return steps[i - d]; if (steps[i + d]) return steps[i + d]; } return null; };
-    return [0, 1, 2, 3, 4, 5, 6, 7, 8].map(k => near(Math.round(1 + k / 8 * (N - 3))));
-  }
-
   function analyze(img, iconColor) {
-    const brand = parseColor(iconColor), pure = c => (c && sat(c) > 0.25 ? [toLight(c), null] : null);
-    const fallback = { mode: 'badge', color: brand ? brand.map(v => v * 0.5) : [31, 32, 35], lights: pure(brand) };
     try {
-      const N = 48;
-      const cv = document.createElement('canvas');
-      cv.width = N; cv.height = N;
-      const ctx = cv.getContext('2d', { willReadFrequently: true });
-      ctx.drawImage(img, 0, 0, N, N);
-      const px = ctx.getImageData(0, 0, N, N).data;
-      const at = (x, y) => { const i = (y * N + x) * 4; return [px[i], px[i + 1], px[i + 2], px[i + 3]]; };
-      const edge = [];
-      for (let i = 0; i < N; i++) edge.push(at(i, 0), at(i, N - 1), at(0, i), at(N - 1, i));
-      const opaqueEdge = edge.filter(p => p[3] > 200);
-      if (opaqueEdge.length < edge.length * 0.5) {
-        // transparent icon: pick a card colour that contrasts with the glyph
-        let n = 0, sum = 0;
-        for (let i = 0; i < px.length; i += 4) if (px[i + 3] > 128) { n++; sum += lum([px[i], px[i + 1], px[i + 2]]); }
-        const glyphLight = n ? sum / n > 0.55 : true;
-        let color = brand || [38, 40, 44];
-        if (glyphLight && lum(color) > 0.7) color = [38, 40, 44];
-        if (!glyphLight && lum(color) < 0.3) color = [233, 233, 238];
-        return { mode: 'glyph', color, lights: paletteOf(px) || pure(color), art: artScale(contentBox(px, N, (r, g, b, a) => a > 64)) };
-      }
-      const ground = groundOf(at, N);
-      if (ground) {                          // the artwork is what differs from its own ground
-        const own = (r, g, b, a, y) => { const c = ground[Math.round(y / (N - 1) * 8)]; return a > 128 && Math.max(Math.abs(r - c[0]), Math.abs(g - c[1]), Math.abs(b - c[2])) > 42; };
-        return { mode: 'bleed', color: ground[4], lights: paletteOf(px) || pure(brand), art: artScale(contentBox(px, N, own)), ground };
-      }
-      let n = 0; const avg = [0, 0, 0];
-      for (let i = 0; i < px.length; i += 4) if (px[i + 3] > 128) { n++; avg[0] += px[i]; avg[1] += px[i + 1]; avg[2] += px[i + 2]; }
-      return { mode: 'badge', color: avg.map(v => (v / Math.max(n, 1)) * 0.42), lights: paletteOf(px) || pure(brand) };
-    } catch (e) {
-      return fallback;      // canvas not readable: keep a safe look
-    }
+      const N = 48, x = Object.assign(document.createElement('canvas'), { width: N, height: N }).getContext('2d', { willReadFrequently: true });
+      x.drawImage(img, 0, 0, N, N);
+      return window.Icons.analyze(x.getImageData(0, 0, N, N).data, N, iconColor);
+    } catch (e) { const c = parseColor(iconColor); return { mode: 'badge', color: c ? c.map(v => v * 0.5) : [31, 32, 35], lights: null }; }      // not readable: keep a safe look
   }
+
+  // What the painter makes of an icon (stage.js), on the shelf like a page: the icon itself, enlarged, for the billboard
+  // and the start of the app; its logo without the ground, which stands above the titles of the app.
+  const iconJob = src => ({ key: 'icon|' + src, icon: src, size: 320 });
+  const logoJob = src => ({ key: 'logo|' + src, icon: src, letters: { w: 170, h: 50, area: 4400 } });
 
   const looks = new WeakMap();   // card element -> the look of its icon
   // the ground of a card, of the large icon and of the small one in the billboard: the icon's own colours, each at the
@@ -633,6 +531,7 @@
     el.classList.add(look.mode);
     el.style.setProperty('--ground', groundCss(look));
     el.style.setProperty('--art', (look.mode === 'badge' ? 62 : look.art || 72) + '%');
+    el.style.setProperty('--soft', (look.soft || 8).toFixed(1) + '%');
   }
   function applyLook(el, look) {
     looks.set(el, look);
@@ -677,24 +576,10 @@
   /* ------------------------------------------------------------------ */
   const dimmed = (c, k) => c.map(v => Math.round(Math.max(0, Math.min(255, v * k))));
 
-  function hueOf([r, g, b]) {
-    const max = Math.max(r, g, b), c = max - Math.min(r, g, b);
-    if (!c) return 0;
-    const h = max === r ? ((g - b) / c) % 6 : max === g ? (b - r) / c + 2 : (r - g) / c + 4;
-    return (h * 60 + 360) % 360;
-  }
-  // a colour as it would leave a lamp: full value, not too pale
-  function toLight(c) {
-    const max = Math.max(c[0], c[1], c[2]) || 1, s = (max - Math.min(c[0], c[1], c[2])) / max;
-    return parseColor(hsvHex(hueOf(c), s < 0.12 ? s : Math.max(0.62, s)));
-  }
-
-  // the light of an app: [main, second or undefined]
+  // the light of an app: [main, second or null]
   function lightOf(it, el) {
-    const own = APP_LIGHT[it.id] || (it.kind === 'input' ? INPUT_LIGHT : null);
-    if (own) return own.map(parseColor);
-    const look = el && looks.get(el), brand = parseColor(it.iconColor);
-    return (look && look.lights) || (brand && sat(brand) > 0.25 ? [toLight(brand)] : [[150, 160, 180]]);
+    const look = el && looks.get(el), brand = parseColor(it.iconColor), written = APP_LIGHT[it.id] || (it.kind === 'input' ? INPUT_LIGHT : null);
+    return window.Icons.lightsOf(look && look.lights, written && written.map(parseColor)) || (brand && sat(brand) > 0.25 ? [toLight(brand)] : [[150, 160, 180]]);
   }
 
   // The jobs. Same key: same page. Colours in round steps, so that a small change of a lamp does not make a new page.
@@ -1000,6 +885,7 @@
   /* Focus, navigation, sliding rows                                     */
   /* ------------------------------------------------------------------ */
   let focusId = null;            // focus key
+  let focusEl = null;            // the card that shows it: focusId may already name another one (pinned, hidden, reset)
   let homeStartUntil = 0;        // after Home: keep the focus on the first card while the row re-sorts
   let mode = 'home';             // 'home' | 'menu' | 'move'
   let layoutDirty = true;
@@ -1059,8 +945,8 @@
     byPointer = !!opts.fromPointer;
     if (byPointer) homeStartUntil = 0;
     measure();
-    const prev = focusId && els.get(focusId);
-    if (prev && prev !== el) prev.classList.remove('focused', 'pressed');
+    if (focusEl && focusEl !== el) focusEl.classList.remove('focused', 'pressed');
+    focusEl = el;
     const from = focusId === key ? null : posOf(focusId);
     focusId = key;
     el.classList.add('focused');
@@ -1194,9 +1080,12 @@
     bbSeq++;                       // a change that was under way is outdated
     bbBusy = false;
     if (key === bbKey && bbShown) { rest(billboardInfo(key)); return; }
-    prepTimer = setTimeout(() => { const info = focusId === key && billboardInfo(key); if (info) stage.page(info.job); }, PREP_MS);
+    prepTimer = setTimeout(() => { const info = focusId === key && billboardInfo(key); if (info) { stage.page(info.job); if (info.badge) stage.page(markJob(info)); } }, PREP_MS);
     bbTimer = setTimeout(() => showBillboard(key, true), BB_REST_MS);
   }
+
+  // what shows whose page it is: the icon on the right or, with a title of the app, its logo above that
+  const markJob = info => (info.app ? logoJob : iconJob)(info.badge.src);
 
   const deg = v => String(Math.round(v)).replace('-', '−') + '°';
   const WEEKDAY = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
@@ -1317,10 +1206,12 @@
   }
 
   function fillKicker(info) {
-    const badge = $('bb-badge'), img = badge.firstElementChild;
-    badge.className = info.badge ? '' : 'none';
-    if (info.badge) { dress(badge, info.badge.look); if (img.getAttribute('src') !== info.badge.src) img.src = info.badge.src; }
-    $('bb-app').textContent = info.app || '';
+    const of = info.app && info.badge, made = of && stage.ready(logoJob(of.src).key), logo = made && made.letters, icon = !logo && of, badge = $('bb-badge'), img = badge.firstElementChild;
+    badge.className = icon ? '' : 'none';
+    if (icon) { dress(badge, icon.look); if (img.getAttribute('src') !== icon.src) img.src = icon.src; }
+    const mark = $('bb-logo');
+    if (logo) { mark.replaceChildren(logo); mark.setAttribute('aria-label', info.app); } else mark.textContent = '';
+    $('bb-app').textContent = logo ? '' : info.app || '';
     $('bb-note').textContent = info.note || '';
   }
 
@@ -1364,11 +1255,14 @@
       else {
         const el = box.appendChild(h('div', 'ob ob-icon'));
         if (o.icon) { el.innerHTML = svg(o.icon); el.style.setProperty('--c', o.color || ''); return; }
-        const img = document.createElement('img');
-        img.alt = '';
-        img.decoding = 'sync';           // it is on its card already: it must be there with the text
-        img.src = o.img.src;
-        el.appendChild(img);
+        const large = stage.ready(iconJob(o.img.src).key);
+        if (large) el.appendChild(large.canvas);
+        else {
+          const img = el.appendChild(document.createElement('img'));
+          img.alt = '';
+          img.decoding = 'sync';         // it is on its card already: it must be there with the text
+          img.src = o.img.src;
+        }
         dress(el, o.img.look);
       }
     }
@@ -1444,7 +1338,7 @@
     let info = null;
     for (let i = 0; i < 5; i++) {
       info = billboardInfo(key);
-      const page = await Promise.race([stage.page(info.job), tooLong]);
+      const [page] = await Promise.all([info.job, info.badge && markJob(info)].map(job => job && Promise.race([stage.page(job), tooLong])));
       if (page && page !== 'late') return { info, page };
       if (page !== null || !info.url) break;
       broken.set(info.url, Date.now());
@@ -1509,8 +1403,9 @@
     idleTimer = setTimeout(() => {
       if (document.hidden || mode !== 'home' || geminiModalOpen) return;
       const next = info && info.view === 'film' ? titleOf(itemIdOf(focusId), 1) : null;
-      const near = ['right', 'left', 'down', 'up'].map(targetOf).map(k => k && billboardInfo(k)).filter(Boolean).map(i => i.job);
-      stage.prepare([...near.slice(0, 2), next && filmJob(next), ...near.slice(2)].filter(Boolean));
+      const about = keys => keys.map(k => k && billboardInfo(k)).filter(Boolean), near = about(['right', 'left', 'down', 'up'].map(targetOf)), jobs = near.map(i => i.job), pos = posOf(focusId);
+      const marks = near.concat(about(pos ? pos.row.keys : [])).filter(i => i.badge).map(markJob);
+      stage.prepare([...jobs.slice(0, 2), next && filmJob(next), ...jobs.slice(2), info && info.badge && iconJob(info.badge.src), ...marks].filter(Boolean));
     }, 620);
   }
 
@@ -1589,14 +1484,18 @@
   // card never lights up the whole screen, and every app gets the same calm splash until it draws its own.
   function dressPlate(el, iconHtml) {
     const look = el && looks.get(el), it = el && items.get(itemIdOf(el.dataset.key));
-    const img = launchArt.querySelector('img'), icon = launchArt.querySelector('span');
+    const img = launchArt.querySelector('img'), large = launchArt.querySelector('canvas'), icon = launchArt.querySelector('span');
     const glow = it && it.id !== WETTER_APP ? lightOf(it, el)[0] : weatherJob().sources[0].rgb, plate = el && getComputedStyle(el.querySelector('.plate'));
     plateId = it ? it.id : '';
     launchPlate.style.backgroundImage = plate ? plate.backgroundImage : 'none';
     launchPlate.style.backgroundColor = plate ? plate.backgroundColor : 'transparent';
     launchEl.style.backgroundImage = 'radial-gradient(58% 78% at 50% 50%, ' + [[0.5, 0], [0.3, 34], [0.13, 68], [0.05, 100]].map(([k, at]) => rgb(dimmed(glow, k)) + ' ' + at + '%').join(', ') + ')';
     launchArt.className = look ? look.mode : 'icon';
-    if (look && it && it.icon) { img.src = it.icon; icon.innerHTML = ''; } else { img.removeAttribute('src'); icon.innerHTML = iconHtml || (it && it.glyph ? svg(it.glyph) : ''); }
+    const own = !!(look && it && it.icon), ready = own && stage.ready(iconJob(it.icon).key);
+    icon.innerHTML = own ? '' : iconHtml || (it && it.glyph ? svg(it.glyph) : '');
+    if (own && !ready) img.src = it.icon; else img.removeAttribute('src');
+    large.width = large.height = ready ? ready.canvas.width : 0;
+    if (ready) large.getContext('2d').drawImage(ready.canvas, 0, 0);
     return artShare(look);
   }
 
@@ -2222,10 +2121,6 @@
      The slider moved last is "aktiv" and decides whether the lamp gets a colour or a white tone. */
   const KELVIN_MIN = 2200, KELVIN_MAX = 6500;
 
-  function hsvHex(h, s) {   // value is always full: the lamp's brightness is set separately
-    const f = n => { const k = (n + h / 60) % 6; return 1 - s * Math.max(0, Math.min(k, 4 - k, 1)); };
-    return '#' + [f(5), f(3), f(1)].map(v => Math.round(v * 255).toString(16).padStart(2, '0')).join('');
-  }
   function hexHsv(hex) {
     const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex || '');
     if (!m) return null;
