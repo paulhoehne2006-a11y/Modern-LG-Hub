@@ -386,6 +386,82 @@ test('the processor paints a page, the graphics chip only takes over the finishe
   }
 });
 
+// Painters beside the page. answers(n): what the n-th one hired says to a job: 'done', 'error' or nothing at all, 'broken' if
+// it does not even start. pass(ms) lets time go by.
+async function studio(answers, work) {
+  const hired = [], timers = new Map(), before = { Worker: globalThis.Worker, createObjectURL: URL.createObjectURL, document: globalThis.document, setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
+  let clock = 0, count = 0;
+  const turns = async () => { for (let i = 0; i < 50; i++) await null; };
+  globalThis.document = { createElement: () => ({ style: {}, getContext: () => ({ transferFromImageBitmap() {} }) }) };
+  URL.createObjectURL = () => 'blob:painter';
+  globalThis.setTimeout = (f, ms) => { timers.set(++count, { f, at: clock + ms }); return count; };
+  globalThis.clearTimeout = id => timers.delete(id);
+  globalThis.Worker = class {
+    constructor() {
+      const says = answers(hired.push(this));
+      Object.assign(this, { jobs: 0, gone: false, says });
+      if (says === 'broken') Promise.resolve().then(() => this.onerror({}));
+    }
+    postMessage({ id }) {
+      this.jobs++;
+      const data = { done: { id, made: { page: { width: 960, height: 540 }, ms: 5 } }, error: { id, error: 'not a picture' } }[this.says];
+      if (data) Promise.resolve().then(() => { if (!this.gone) this.onmessage({ data }); });
+    }
+    terminate() { this.gone = true; }
+  };
+  const pass = async ms => { clock += ms; for (const [id, t] of [...timers]) if (t.at <= clock) { timers.delete(id); t.f(); } await turns(); };
+  try {
+    const job = key => ({ key, sources: [{ x: 1494, y: 326, rgb: [255, 200, 90] }] }), stage = createStage({ children: [] }, 1);
+    return (await watched(() => work({ stage, job, hired, pass, turns }))).filter(c => c.handedOver).length;      // painted in the page itself
+  } finally { URL.createObjectURL = before.createObjectURL; for (const k of ['Worker', 'document', 'setTimeout', 'clearTimeout']) globalThis[k] = before[k]; }
+}
+
+test('a painter that does not answer is replaced, and its job goes to the new one', async () => {
+  // the TV stops the page while an app is in front: back again the time is up before the painter had any
+  const here = await studio(n => (n > 1 ? 'done' : ''), async ({ stage, job, hired, pass, turns }) => {
+    for (const key of ['a', 'b', 'c', 'd', 'e']) {                              // however often it happens
+      const page = stage.page(job(key));
+      await turns();
+      await pass(6000);
+      assert.ok(await page, key);
+      assert.deepStrictEqual([stage.times.worker, hired.filter(w => !w.gone).length], [true, 1], key);
+      hired[hired.length - 1].says = '';         // the next job is not answered either
+    }
+    assert.strictEqual(hired.length, 6);
+  });
+  assert.strictEqual(here, 0, 'nothing was painted in the page');
+});
+
+test('if no painter ever answers, the page paints by itself', async () => {
+  const here = await studio(() => '', async ({ stage, job, hired, pass, turns }) => {
+    const page = stage.page(job('a'));
+    await turns();
+    for (let i = 0; i < 6; i++) await pass(6000);
+    assert.ok(await page);
+    assert.ok(hired.length > 1 && hired.length < 5 && hired.every(w => w.gone), hired.length + ' hired');
+    assert.strictEqual(stage.times.worker, false);
+  });
+  assert.strictEqual(here, 1);
+});
+
+test('a painter that cannot start is not called again', async () => {
+  const here = await studio(() => 'broken', async ({ stage, job, hired, turns }) => {
+    const page = stage.page(job('a'));
+    await turns();
+    assert.ok(await page);
+    assert.deepStrictEqual([hired.length, hired[0].gone, stage.times.worker], [1, true, false]);
+  });
+  assert.strictEqual(here, 1);
+});
+
+test('a picture that cannot be painted is not tried by another painter', async () => {
+  const here = await studio(() => 'error', async ({ stage, job, hired }) => {
+    assert.strictEqual(await stage.page(job('a')), null);
+    assert.deepStrictEqual([hired.length, hired[0].jobs, hired[0].gone], [1, 1, false]);
+  });
+  assert.strictEqual(here, 0);
+});
+
 /* ---- pages on screen ---- */
 // A stage with light pages a, b, c on a page that only knows canvases and movements. at(ms): what has ended by then
 // after a movement began, tells so.

@@ -512,7 +512,7 @@
 
   // host: the element behind everything. px: pixels per CSS pixel.
   function createStage(host, px) {
-    let worker = null, painter = null, sent = 0;
+    let worker = null, painter = null, sent = 0, silent = 0;
     const open = new Map();                      // number of a job in the worker -> { resolve, reject, timer }
     function answer(id, made, error) {
       const job = open.get(id);
@@ -521,29 +521,37 @@
       clearTimeout(job.timer);
       if (error) job.reject(new Error(error)); else job.resolve(made);
     }
-    function noWorker() {                        // it could not start or does not answer: paint in the page from now on
-      if (worker) worker.terminate();
+    function hire() {
+      try {
+        const code = 'const painter = (' + createPainter + ')();' +
+          'onmessage = async e => { const { id, job } = e.data; try { const t = performance.now(), made = await painter.paint(job); made.ms = Math.round(performance.now() - t);' +
+          ' postMessage({ id, made }, [made.page, made.cover, made.letters && made.letters.bitmap].filter(Boolean)); } catch (err) { postMessage({ id, error: String(err) }); } };';
+        const hired = worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
+        hired.onerror = () => { if (worker === hired) dismiss(false); };                    // it could not start
+        hired.onmessage = e => { silent = 0; answer(e.data.id, e.data.made, e.data.error); };
+      } catch (e) { worker = null; }
+    }
+    // The worker does not answer. The TV may have stopped the whole page while an app was in front: then the time was up
+    // before the worker had any. So a new one gets the jobs. Three in a row, or one that cannot start: from now on the
+    // page paints by itself.
+    function dismiss(again) {
+      worker.terminate();
       worker = null;
+      if (again && ++silent < 3) hire();
       for (const id of [...open.keys()]) answer(id, null, 'no worker');
     }
-    try {
-      const code = 'const painter = (' + createPainter + ')();' +
-        'onmessage = async e => { const { id, job } = e.data; try { const t = performance.now(), made = await painter.paint(job); made.ms = Math.round(performance.now() - t);' +
-        ' postMessage({ id, made }, [made.page, made.cover, made.letters && made.letters.bitmap].filter(Boolean)); } catch (err) { postMessage({ id, error: String(err) }); } };';
-      worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
-      worker.onerror = noWorker;
-      worker.onmessage = e => answer(e.data.id, e.data.made, e.data.error);
-    } catch (e) { /* painted in the page instead */ }
+    hire();
 
     async function paint(job) {
-      if (worker) {
+      while (worker) {
+        const asked = worker;
         try {
           return await new Promise((resolve, reject) => {
             const id = ++sent;
-            open.set(id, { resolve, reject, timer: setTimeout(noWorker, 6000) });
-            worker.postMessage({ id, job });
+            open.set(id, { resolve, reject, timer: setTimeout(() => dismiss(true), 6000) });
+            asked.postMessage({ id, job });
           });
-        } catch (e) { if (worker) throw e; }     // the picture itself is the trouble
+        } catch (e) { if (worker === asked) throw e; }       // the picture itself is the trouble
       }
       painter = painter || createPainter();
       return painter.paint(job);
