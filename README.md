@@ -8,14 +8,14 @@ Designed for pure speed, zero bloat, elegant dark aesthetics, and seamless hardw
 
 ## 🌟 Key Features
 
-- **🎨 A Picture for Everything You Focus**
-  - Every app, lamp, room and weather has its own large picture behind the text: apps in their brand colours, lamps in their real colour and brightness, the sky as it is outside, the cover of the song that plays.
-  - The focused card grows out of its row, apps open out of their card and shrink back into it.
-  - All pictures are rendered from the shaders in `custom-launcher/tools/scenes/`, no stock images and nobody's artwork.
+- **🎬 The Chosen App Opens Up**
+  - The app in focus unfolds into a wide picture card, the others stand beside it, narrow. It shows what is on there right now: the current titles of Netflix, Prime Video, Apple TV, ARD and ZDF, or the cover of the song that plays.
+  - The backend on the TV collects titles and pictures twice a day from the public start pages, without an account. None of them are part of this repository.
+  - Apps start out of their card and shrink back into it.
 
 - **⚡ Blazing Fast Performance**
   - Replaces sluggish stock webOS menus with an ultra-lightweight, zero-bloat interface.
-  - Native CSS hardware acceleration with composite-only transforms and opacity; pictures are decoded and mixed in a worker.
+  - Native CSS hardware acceleration with composite-only transforms and opacity; pictures are decoded and drawn in a worker, and a key press only moves finished layers.
   - Instant micro-interactions and smooth focus transitions.
 
 - **🏠 Persistent Home Button Interception**
@@ -50,17 +50,18 @@ modern-lg-hub/
 ├── custom-launcher/
 │   ├── com.custom.launcher/     # Main webOS HTML5/CSS3 application
 │   │   ├── app.js               # Performance-optimized UI logic & navigation
-│   │   ├── stage.js             # The large picture behind the text: decoding, mixing, cross-fade
-│   │   ├── scenes/              # The finished pictures (rendered by tools/scenes)
-│   │   ├── fonts/               # Mona Sans (SIL Open Font License)
-│   │   ├── style.css            # Obsidian-dark, micro-typography styling
+│   │   ├── cards.js             # The rows of cards: geometry, spring motion, focus ring
+│   │   ├── pictures.js          # Draws a card's picture (still, lettering, icon) in a worker
+│   │   ├── fonts/               # Google Sans Flex (SIL Open Font License)
+│   │   ├── style.css            # Plain black, one typeface
 │   │   ├── index.html           # Minimal DOM layout
 │   │   └── launcherd.py         # Root event daemon for Home interception & app sync
 │   ├── boot/                    # Boot-time init.d autostart scripts
-│   └── tools/                   # Deployment, CDP debugging, PC preview & picture rendering
+│   └── tools/                   # Deployment, CDP debugging, PC preview, frame time measurement
 └── gemini-tv-controller/        # Local Python REST backend & AI assistant
     ├── server.py                # REST API (port 8080, LAN) for launcher + phone app, see docs/API.md
     ├── agent.py                 # Gemini assistant (tool calls)
+    ├── titles.py                # What is on: titles and pictures of the streaming apps for the home screen
     ├── tv.py                    # Local Luna bus TV controller (power, apps, screen off)
     ├── localhome.py             # Local smart home control (WiZ UDP, Tapo KLAP), replaces SmartThings
     └── devices.example.json     # Template: copy to devices.json on the TV (MAC, room, name); not in git
@@ -121,6 +122,7 @@ ssh root@<TV_IP> "rm /var/lib/webosbrew/custom-launcher.off"
 
 ```bash
 python3 -m unittest discover -s tests -p 'test_hub_*.py'
+node --test tests/*.js
 ```
 
 Backend setup (`.env`, `devices.json`) and the full HTTP API: [docs/API.md](docs/API.md).

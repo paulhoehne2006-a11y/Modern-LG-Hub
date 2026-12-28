@@ -1,18 +1,18 @@
 /* Custom home screen for LG webOS — com.custom.launcher
  *
- * Layout (1920x1080):
- *   behind       one large picture that belongs to whatever is focused (stage.js, scenes/): the app's light,
- *                the lamp in its real colour, the weather, the cover of the song that plays
- *   fixed top    clock · top bar (weather / Gemini / audio), and the billboard: the focused thing in big type
- *   rows below   Zuletzt & Favoriten · Smart Home · one row per app category. The focused row slides up under
- *                the billboard, the rows above it fade out; long rows slide sideways. The focused card grows
- *                and its neighbours make room. An app starts out of its card.
+ * Layout (1920x1080), on plain black:
+ *   top bar     Gemini · sound output · weather · clock. A small panel below it shows the forecast.
+ *   first row   last used and favourites. The chosen app is folded out to a large picture of what is on there right
+ *               now, the others stand beside it, narrow (cards.js, pictures.js). Below it, what the title is about.
+ *   Smart Home  one tile per lamp and room; a tile that is on is white and shows the colour of its lamp
+ *   below       one row per app category, built like the first one, only smaller
+ *   OK starts the app: its card grows to the whole screen. Holding OK opens the menu on the right.
  *
  * Data sources
  *   data/apps.json + data/icons/   written by launcherd.py (root helper; this app is sandboxed)
  *   data/usage.json                launch statistics ({id: {n: decayed count, t: last use}})
  *   luna eim/getAllInputStatus     live HDMI names + connection state (allowed for this app)
- *   http://127.0.0.1:8080          backend on the TV: smart home (WiZ/Tapo), weather, Gemini
+ *   http://127.0.0.1:8080          backend on the TV: titles and pictures, smart home (WiZ/Tapo), weather, Gemini
  *   localStorage "launcher.v3"     favourites, hidden apps, main room
  */
 (() => {
@@ -44,9 +44,16 @@
   const SCREENSAVER_MS = 240000;   // a dark clock that wanders after 4 min without input (black after half an hour)
   const SAVER_BLACK_MS = 1800000;  // the screensaver clock goes dark after 30 min
   const SHIFT_MS = 90000;          // pixel shift interval (OLED care)
-  const VIEW_W = 1920, SIDE = 96;
-  const BB_REST_MS = 240;          // billboard text + picture follow the focus once it rests this long (cards move .4 s;
-                                   // changing the picture while they still move costs frames)
+  const NEXT_MS = 9000;            // the open card shows another title after this long
+  const VIEW_W = 1920, VIEW_H = 1080, SIDE = 80;
+
+  // Sizes of the rows. style.css has the same numbers.
+  const BIG = { w: 222, W: 882, h: 496, gap: 20, radius: 16, side: SIDE, view: VIEW_W };
+  const SMALL = { w: 144, W: 384, h: 216, gap: 18, radius: 12, side: SIDE, view: VIEW_W };
+  const TILES = { w: 238, h: 100, gap: 20, radius: 12, side: SIDE, view: VIEW_W, still: 4 };
+  const ROW_TOP = 138;             // the first row, and the heading of the category row that has the focus
+  const HEAD = 52;                 // heading of a row and the space below it
+  const BLOCK = { big: 670, tiles: HEAD + 100 + 46, small: HEAD + 216 + 88 };       // height of a row and the space to the next one
 
   // app categories (rows); anything unknown lands in "Weitere Apps"
   const CATEGORIES = [
@@ -62,34 +69,8 @@
       'com.webos.app.lifeonscreen', 'com.webos.app.multiviewsettings', 'com.webos.app.sportsteamsettings', WETTER_APP], end: [MORE] },
     { key: 'other', title: 'Weitere Apps', rest: true }
   ];
-  const APP_DESC = {
-    netflix: 'Serien und Filme', amazon: 'Filme, Serien und Prime Originals', 'com.disney.disneyplus-prod': 'Disney, Pixar, Marvel, Star Wars',
-    'com.apple.appletv': 'Apple Originals und Filme', 'youtube.leanback.v4': 'Videos, Musik und Livestreams', 'com.skygo.app.de.q': 'Sky Serien, Filme und Sport',
-    ui30: 'Filme leihen und kaufen', dazn: 'Live-Sport', 'com.wow.app': 'Serien, Filme und Live-Sport', paramountplus: 'Filme und Serien von Paramount',
-    'ard.mediathek': 'Das Erste und die ARD-Sender', zdf: 'Das Zweite und die ZDF-Sender', 'com.netrtl.tvnow': 'RTL+ Serien, Shows und Live-TV',
-    joyn: 'Live-TV und Mediathek', 'de.telekom.magentatv': 'Fernsehen von der Telekom', 'hdp.opapp': 'Privatsender in HD',
-    'com.webos.app.lgchannels': 'Kostenlose Kanäle', 'spotify-beehive': 'Musik und Podcasts', 'com.microsoft.xbox': 'Cloud Gaming mit dem Game Pass',
-    'com.limelight.webos': 'PC-Spiele auf den Fernseher streamen', 'com.webos.app.mediadiscovery': 'Fotos, Videos und Musik vom USB-Stick',
-    'com.webos.app.browser': 'Im Internet surfen', 'com.webos.app.discovery': 'Neue Apps aus dem LG Store', 'org.webosbrew.hbchannel': 'Homebrew-Apps für den rooted TV',
-    'ooo.lew.lifesgoodwithoutspying': 'Tracking und Werbung blockiert', 'amazon.alexa.view': 'Sprachassistent von Amazon',
-    [WETTER_APP]: '14-Tage-Vorhersage und Regenradar', [MORE]: 'Ausgeblendete Apps, Hauptraum, Einstellungen', [LIVE_TV]: 'Fernsehempfang'
-  };
-
-  // The picture of an app: [scene, main light, second light]. Apps not listed here get one of OTHER_SCENES
-  // in the colours of their icon. The pictures themselves are abstract, nobody's artwork (tools/scenes/).
-  const APP_SCENE = {
-    netflix: ['strands', '#ff1622', '#c2185b'], amazon: ['beams', '#1a98ff', '#3a5dff'], 'com.disney.disneyplus-prod': ['horizon', '#2a6bff', '#3d3dff'],
-    'com.apple.appletv': ['prism'], 'youtube.leanback.v4': ['satin', '#ff2424', '#ff5a1f'], 'com.skygo.app.de.q': ['silk', '#2f6bff', '#c43cff'],
-    ui30: ['beams', '#ff2b2b', '#ff7a1a'], dazn: ['beams', '#f4ff5a', '#9db800'], 'com.wow.app': ['satin', '#2b4dff', '#8a3dff'], paramountplus: ['horizon', '#1f6bff', '#2aa0ff'],
-    'ard.mediathek': ['silk', '#1f7bff', '#19c3ff'], zdf: ['silk', '#ff7a1a', '#ff3d2e'], 'com.netrtl.tvnow': ['bokeh', '#ff8a1a', '#ff2e5a'], joyn: ['satin', '#8a3dff', '#ff3d8a'],
-    'de.telekom.magentatv': ['strands', '#ff1f9a', '#a01aff'], 'hdp.opapp': ['matrix', '#2f7bff', '#19c3ff'],
-    'spotify-beehive': ['pulse', '#1ed760', '#00c9a7'], tunein: ['pulse', '#19d5c0', '#2a7bff'], deezer: ['pulse', '#a238ff', '#ff3da0'],
-    'com.microsoft.xbox': ['tunnel', '#3fe04a', '#0a9a6a'], 'com.nvidia.geforcenow': ['tunnel', '#8ee000', '#2a9a1a'], 'com.valvesoftware.steamlink': ['tunnel', '#3aa0ff', '#2a5bd8'],
-    'com.limelight.webos': ['eclipse', '#8fb0ff', '#3d5bd8'], 'com.webos.app.mediadiscovery': ['bokeh', '#ff9a3c', '#ff3d7a'],
-    'com.webos.app.browser': ['horizon', '#19b5ff', '#2a5bff'], 'com.webos.app.discovery': ['matrix', '#ff3d8a', '#8a3dff'], 'amazon.alexa.view': ['ring', '#19d5ff', '#5a78b8'],
-    'org.webosbrew.hbchannel': ['matrix', '#ff8a2a', '#ff3d5a'], 'ooo.lew.lifesgoodwithoutspying': ['silk', '#22d39a', '#1f7bff'], [LIVE_TV]: ['silk', '#4f8cff', '#8a5bff'], [MORE]: ['matrix', '#7f93bb', '#56648a']
-  };
-  const OTHER_SCENES = ['satin', 'silk', 'beams', 'bokeh', 'matrix'];
+  // Apps with titles of their own, and what the backend calls them (titles.py). All others show a photo in the first row.
+  const TITLE_APPS = { netflix: 'netflix', amazon: 'prime', 'com.apple.appletv': 'appletv', 'ard.mediathek': 'ard', zdf: 'zdf' };
 
   const DEFAULTS = {
     favorites: [],                 // pinned into the first row; the rest of the order follows usage
@@ -109,78 +90,36 @@
 
   /* line icons, 24x24 */
   const CLOUD_HI = '<path d="M17.5 14.5H7.5a4.5 4.5 0 1 1 1.1-8.87A5.5 5.5 0 0 1 19 8a3.3 3.3 0 0 1-1.5 6.5z"/>';
+  const CLOUD_LOW = '<path d="M17.3 20H9.6a3.9 3.9 0 1 1 1-7.7 4.9 4.9 0 0 1 9.3 1.9A3 3 0 0 1 17.3 20z"/>';
   const ICONS = {
-    hdmi: '<path d="M2.5 8.5h19v4.2l-2.6 3.3H5.1l-2.6-3.3z"/><path d="M7 11.5h10"/>',
-    pc: '<rect x="2.5" y="4" width="19" height="12.5" rx="2"/><path d="M8.5 20.5h7M12 16.5v4"/>',
-    tv: '<rect x="2.5" y="7" width="19" height="12.5" rx="2"/><path d="M8 2.5l4 4.5 4-4.5"/>',
-    weather: '<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9z"/><path d="M12 3v2M4.93 6.93l1.41 1.41M19.07 6.93l-1.41 1.41"/>',
     more: '<circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/>',
-    bulb: '<path d="M9.5 18h5M10.5 21h3"/><path d="M12 3a6 6 0 0 0-3.6 10.8c.7.6 1.1 1.3 1.1 2.2h5c0-.9.4-1.6 1.1-2.2A6 6 0 0 0 12 3z"/>',
-    plug: '<path d="M9 2.5v4.5M15 2.5v4.5"/><path d="M6 7h12v4a6 6 0 0 1-12 0z"/><path d="M12 17v4.5"/>',
-    moon: '<path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"/>',
-    room: '<path d="M3.5 11 12 4l8.5 7"/><path d="M5.5 9.5V20h13V9.5"/><path d="M10 20v-5.5h4V20"/>',
     speaker: '<path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/>',
     headphones: '<path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3" y="14" width="4.5" height="7" rx="1.5"/><rect x="16.5" y="14" width="4.5" height="7" rx="1.5"/>',
+    check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+    chevron: '<path d="M9.5 5.5 16 12l-6.5 6.5"/>',
+    close: '<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>',
     // weather
     sun: '<circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/>',
     night: '<path d="M19 14.2A7.5 7.5 0 1 1 9.8 5a6 6 0 0 0 9.2 9.2z"/>',
-    partly: '<path d="M8.5 3.2v1.2M3.8 8H5M5.2 4.7l.8.8M11.8 4.7l-.8.8"/><path d="M5.6 11.4a3.6 3.6 0 1 1 6.6-3"/><path d="M17.3 20H9.6a3.9 3.9 0 1 1 1-7.7 4.9 4.9 0 0 1 9.3 1.9A3 3 0 0 1 17.3 20z"/>',
+    partly: '<path d="M8.5 3.2v1.2M3.8 8H5M5.2 4.7l.8.8M11.8 4.7l-.8.8"/><path d="M5.6 11.4a3.6 3.6 0 1 1 6.6-3"/>' + CLOUD_LOW,
+    nightcloud: '<path d="M5.8 11.2a4.4 4.4 0 0 1 3.4-7.7 3.6 3.6 0 0 0 4.6 5"/>' + CLOUD_LOW,
     cloud: '<path d="M17.5 19H7.5a5 5 0 1 1 1.2-9.86A6 6 0 0 1 20 11.5 3.75 3.75 0 0 1 17.5 19z"/>',
     fog: '<path d="M4 8.5h16M2.5 12.5h19M5 16.5h14"/>',
     rain: CLOUD_HI + '<path d="M8.5 17.5l-1 2.5M12.5 17.5l-1 2.5M16.5 17.5l-1 2.5"/>',
     snow: CLOUD_HI + '<path d="M8 18.5v.01M12 18v.01M16 18.5v.01M10 21v.01M14 21v.01" stroke-width="2.6"/>',
-    storm: CLOUD_HI + '<path d="M12.8 15.5 10.6 19h3l-2 3"/>',
-    // menus and Gemini (same 24px line style; no emoji anywhere in the UI)
-    check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
-    chevron: '<path d="M9.5 5.5 16 12l-6.5 6.5"/>',
-    close: '<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>',
-    mic: '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/>',
-    film: '<rect x="3" y="4.5" width="18" height="15" rx="2"/><path d="M7.5 4.5v15M16.5 4.5v15M3 9h4.5M3 15h4.5M16.5 9H21M16.5 15H21"/>',
-    spark: '<path d="M12 3.5l1.9 5.1 5.1 1.9-5.1 1.9-1.9 5.1-1.9-5.1L5 10.5l5.1-1.9z"/><path d="M18.5 16.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z"/>',
-    smile: '<circle cx="12" cy="12" r="9"/><path d="M8.5 14.5a4.5 4.5 0 0 0 7 0M9 9.5v.01M15 9.5v.01" stroke-width="2.4"/>',
-    globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
-    shirt: '<path d="M8.5 3.5 3 6.5l2 4.5 2-1V20.5h10V10l2 1 2-4.5-5.5-3a3.5 3.5 0 0 1-7 0z"/>',
-    walk: '<circle cx="13" cy="4.5" r="1.8"/><path d="M10 21l2.5-6 2.5 2.5V21M8.5 11.5l2.5-3.5 3 1 2 3 2.5 1M11 8l-1 6"/>',
-    calendar: '<rect x="3.5" y="5" width="17" height="15.5" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/>',
-    dice: '<rect x="3.5" y="3.5" width="17" height="17" rx="3.5"/><path d="M8.5 8.5v.01M15.5 8.5v.01M12 12v.01M8.5 15.5v.01M15.5 15.5v.01" stroke-width="2.6"/>',
-    pan: '<circle cx="10" cy="13" r="6.5"/><path d="M16 11.5l5.5-3"/><path d="M8 11.5a2.5 2.5 0 0 1 2.5-2" />',
-    brain: '<path d="M9 4.5a3 3 0 0 0-3 3 3 3 0 0 0-2 5 3 3 0 0 0 2 5 3 3 0 0 0 6 .5V6a2.5 2.5 0 0 0-3-1.5zM15 4.5a3 3 0 0 1 3 3 3 3 0 0 1 2 5 3 3 0 0 1-2 5 3 3 0 0 1-6 .5"/>',
-    refresh: '<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3L19.5 9"/><path d="M19.5 4v5h-5"/>',
-    reply: '<path d="M5 5v6.5a3 3 0 0 0 3 3h11"/><path d="M15 10.5l4 4-4 4"/>',
-    news: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 10h6M7 14h10"/>',
-    music: '<path d="M9 18V5.5l11-2.5V16"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/>',
+    storm: CLOUD_HI + '<path d="M12.8 15.5 10.6 19h3l-2 3"/>'
   };
-  const GEMINI_ICON = '<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="gmg" x1="0" y1="0" x2="1" y2="1">' +
-    '<stop offset="0" stop-color="#5b8cff"/><stop offset=".55" stop-color="#a855f7"/><stop offset="1" stop-color="#f472b6"/></linearGradient></defs>' +
-    '<path d="M12 2.5c.6 4.6 4 8.9 9.5 9.5-5.5.6-8.9 4.9-9.5 9.5-.6-4.6-4-8.9-9.5-9.5 5.5-.6 8.9-4.9 9.5-9.5z" fill="url(#gmg)" stroke="none"/></svg>';
-  /* weather in colour, 64x64; the gradients (#wg-…) are in index.html */
-  const WX_CLOUD = (x, y, k, fill) => '<g transform="translate(' + x + ' ' + y + ') scale(' + k + ')" fill="url(#' + fill + ')"><circle cx="16" cy="31" r="11"/><circle cx="31" cy="22" r="16"/><circle cx="47" cy="30" r="12"/><rect x="16" y="26" width="31" height="16"/></g>';
-  const WX_SUN = (x, y, r) => '<circle cx="' + x + '" cy="' + y + '" r="' + r + '" fill="url(#wg-sun)"/>' + [0, 45, 90, 135, 180, 225, 270, 315].map(a =>
-    '<path d="M' + x + ' ' + (y - r - 4) + 'v-' + (r * 0.42).toFixed(1) + '" stroke="#ffc83d" stroke-width="' + (r * 0.3).toFixed(1) + '" stroke-linecap="round" transform="rotate(' + a + ' ' + x + ' ' + y + ')"/>').join('');
-  const WX_MOON = (x, y, k) => '<path transform="translate(' + x + ' ' + y + ') scale(' + k + ')" d="M31 36.5A18 18 0 1 1 20.5 4.2 14.4 14.4 0 0 0 31 36.5z" fill="url(#wg-moon)"/>';
-  const wxDrops = (color, y) => '<g stroke="' + color + '" stroke-width="4" stroke-linecap="round"><path d="M21 ' + y + 'l-3 8M34 ' + y + 'l-3 8M47 ' + y + 'l-3 8"/></g>';
-  const WX = {
-    sun: WX_SUN(32, 32, 14),
-    night: WX_MOON(11, 10, 1.15),
-    partly: WX_SUN(24, 22, 11) + WX_CLOUD(8, 16, 0.88, 'wg-cloud'),
-    nightcloud: WX_MOON(4, 1, 0.92) + WX_CLOUD(8, 16, 0.88, 'wg-cloud'),
-    cloud: WX_CLOUD(19, 3, 0.68, 'wg-cloud2') + WX_CLOUD(2, 12, 0.98, 'wg-cloud'),
-    fog: WX_CLOUD(6, -2, 0.84, 'wg-cloud') + '<g stroke="#b9c6dc" stroke-width="4" stroke-linecap="round"><path d="M10 43h40M18 52h38M12 61h28"/></g>',
-    rain: WX_CLOUD(5, -2, 0.88, 'wg-cloud2') + wxDrops('#4db5ff', 44),
-    snow: WX_CLOUD(5, -2, 0.88, 'wg-cloud') + '<g fill="#fff"><circle cx="19" cy="45" r="3"/><circle cx="33" cy="49" r="3"/><circle cx="47" cy="45" r="3"/><circle cx="26" cy="58" r="3"/><circle cx="41" cy="59" r="3"/></g>',
-    storm: WX_CLOUD(5, -2, 0.88, 'wg-dark') + '<path d="M35 34 23 50h9l-4 13 14-18h-9l5-11z" fill="#ffd23d"/>'
-  };
-  const wx = name => '<svg class="w" viewBox="0 0 64 64" aria-hidden="true">' + (WX[name] || WX.cloud) + '</svg>';
-  const svg = (name, cls) => '<svg class="i' + (cls ? ' ' + cls : '') + '" viewBox="0 0 24 24" aria-hidden="true">' + (ICONS[name] || ICONS.more) + '</svg>';
+  const svg = name => '<svg class="i" viewBox="0 0 24 24" aria-hidden="true">' + (ICONS[name] || ICONS.more) + '</svg>';
 
   const $ = id => document.getElementById(id);
   const scrollerEl = $('scroller');
-  const weatherEl = $('weather'), geminiBadgeEl = $('gemini-badge'), audioBadgeEl = $('audio-badge');
-  const PILLS = [['hero:weather', weatherEl], ['hero:gemini', geminiBadgeEl], ['hero:audio', audioBadgeEl]];
-  const billboardEl = $('billboard');
-  // the picture behind everything; without it (stage.js missing) the hub still works on plain black
-  const stage = window.createStage ? window.createStage($('stage'))
-    : { show: () => Promise.resolve(false), prepare: () => {}, hurry: () => {}, shown: null, lite: false, times: null };
+  const BAR = [['bar:gemini', $('gemini')], ['bar:audio', $('audio')], ['bar:weather', $('weather')]];     // from left to right
+  const { createRow, createShelf, mover, nudge, MS } = window.Cards;
+  const pictures = window.Pictures.createPictures([
+    // the same ranges as in style.css
+    { url: 'fonts/google-sans-flex-latin.woff2', range: 'U+D, U+20-7E, U+A0-FF, U+131, U+152-153, U+2BB-2BC, U+2C6, U+2DA, U+2DC, U+300-304, U+308-309, U+323, U+329, U+1EA0-1EA1, U+1EA4-1EAD, U+1EB8-1EB9, U+1EBE-1EC7, U+1ECC-1ECD, U+1ED0-1ED9, U+2002, U+2009, U+200B, U+2013-2014, U+2018-201A, U+201C-201E, U+2022, U+2026, U+2039-203A, U+2044, U+20AC, U+2122, U+2212' },
+    { url: 'fonts/google-sans-flex-latin-ext.woff2', range: 'U+100-107, U+10A-113, U+116-11B, U+11E-123, U+126-12B, U+12E-130, U+132-133, U+136-137, U+139-148, U+14C-14D, U+150-151, U+154-15B, U+15E-165, U+168-17E, U+181, U+18A, U+18F, U+198-199, U+1A0-1A1, U+1AF-1B0, U+1B3-1B4, U+1CD-1CE, U+218-21B, U+237, U+253, U+257, U+259, U+2C7, U+2DD, U+2E3, U+1E44-1E45, U+1E62-1E63, U+1E80-1E85, U+1E9E, U+1EF2-1EF9, U+20A9, U+20B9, U+20C1' }
+  ]);
 
   /* ------------------------------------------------------------------ */
   /* Luna bus                                                            */
@@ -265,7 +204,7 @@
   let rows = [];                  // [{key, title, type: 'cards'|'tiles', ids, keys}]
   let tileIds = [];
   let tiles = new Map();          // id -> smart home tile item
-  let smartSummary = '', smartWarn = false;
+  let smartNote = '', smartWarn = false;
 
   // "Spotify – Musik und Podcasts" -> "Spotify" (store titles carry slogans)
   function shortTitle(t) {
@@ -273,7 +212,7 @@
     return m ? (m[1] || m[2]) : t;
   }
 
-  // focus keys: cards are "<row>|<item id>" (an app can sit in two rows), tiles and pills use their own id
+  // focus keys: cards are "<row>|<item id>" (an app can sit in two rows), tiles and the top bar use their own id
   const itemIdOf = key => { const i = String(key).indexOf('|'); return i < 0 ? key : key.slice(i + 1); };
 
   function buildItems() {
@@ -285,17 +224,17 @@
       let title = d.label || port, sub = port;
       if (isDefaultLabel && INPUT_ALIAS[d.appId]) title = INPUT_ALIAS[d.appId];
       else if (isDefaultLabel) sub = d.unknown ? 'Eingang' : (d.connected ? 'Verbunden' : 'Nicht verbunden');
-      map.set(d.appId, { id: d.appId, kind: 'input', title, sub, connected: !!d.connected, unknown: !!d.unknown, glyph: title === 'PC' ? 'pc' : 'hdmi' });
+      map.set(d.appId, { id: d.appId, kind: 'input', title, sub, connected: !!d.connected });
     }
-    map.set(LIVE_TV, { id: LIVE_TV, kind: 'input', title: 'Live TV', sub: 'TV-Empfang', connected: false, glyph: 'tv', noDot: true });
+    map.set(LIVE_TV, { id: LIVE_TV, kind: 'input', title: 'Live TV', sub: 'TV-Empfang', connected: false });
     for (const a of state.apps) {
       if (map.has(a.id) || a.id === APP_ID || a.id === SETTINGS) continue;
       if (a.visible === false || a.type === 'stub') continue;   // hidden system apps, store placeholders
       map.set(a.id, { id: a.id, kind: 'app', title: shortTitle(a.title || a.id), fullTitle: a.title || a.id,
         icon: a.icon ? a.icon + '?v=' + (a.iconV || 0) : null, iconColor: a.iconColor || null });
     }
-    map.set(WETTER_APP, { id: WETTER_APP, kind: 'util', title: 'WetterOnline', sub: 'Wetter & Radar', glyph: 'weather' });
-    map.set(MORE, { id: MORE, kind: 'util', title: 'Mehr', sub: 'Einstellungen', glyph: 'more' });
+    map.set(WETTER_APP, { id: WETTER_APP, kind: 'util', title: 'WetterOnline', sub: 'Wetter & Radar' });
+    map.set(MORE, { id: MORE, kind: 'util', title: 'Mehr', sub: 'Einstellungen' });
     return map;
   }
 
@@ -406,13 +345,6 @@
   // state of unknown freshness: "…" while waiting for the first answer, "–" while the backend is down
   const unknownState = () => (smartFails >= 2 ? '–' : '…');
 
-  function deviceState(d) {
-    if (d.online === false) return 'Nicht erreichbar';
-    if (d.online == null && !pending.has(d.id)) return unknownState();
-    if (d.state !== 'on') return 'Aus';
-    return d.type === 'light' && typeof d.brightness === 'number' ? 'An · ' + Math.round(d.brightness) + ' %' : 'An';
-  }
-
   // human name of a lamp's colour: "Warmweiß", "2900 K", "Rot", "Eigene Farbe"
   function toneName(d) {
     if (!d || d.state !== 'on') return '';
@@ -421,15 +353,21 @@
     if (d.kelvin) return Math.round(d.kelvin / 100) * 100 + ' K';
     return typeof d.color === 'string' && /^#[0-9a-f]{6}$/i.test(d.color) ? 'Eigene Farbe' : '';
   }
+  // one short line for a tile: "70 %", "An", "Aus", "2 von 3 an"
+  function tileState(d) {
+    if (d.online === false) return 'Nicht erreichbar';
+    if (d.online == null && !pending.has(d.id)) return unknownState();
+    if (d.state !== 'on') return 'Aus';
+    return d.type === 'light' && typeof d.brightness === 'number' ? Math.round(d.brightness) + ' %' : 'An';
+  }
 
   function buildTiles() {
     const devs = smartDevices();
     const main = mainRoom(devs);
     const map = new Map();
     for (const d of devs.filter(x => x.room === main)) {
-      map.set('shd:' + d.id, { id: 'shd:' + d.id, kind: 'dev', dev: d, title: d.name, state: deviceState(d),
-        on: d.state === 'on' && d.online !== false, offline: d.online === false, lamp: d.color || null,
-        icon: d.type === 'plug' ? 'plug' : 'bulb' });
+      map.set('shd:' + d.id, { id: 'shd:' + d.id, kind: 'dev', dev: d, title: d.name, state: tileState(d),
+        on: d.state === 'on' && d.online !== false, offline: d.online === false, lamp: d.color || null });
     }
     for (const room of roomsOf(devs).filter(r => r !== main)) {
       const inRoom = devs.filter(x => x.room === room);
@@ -437,23 +375,92 @@
       const known = inRoom.some(x => x.online != null || pending.has(x.id));
       const reachable = inRoom.filter(x => x.online !== false);
       const lit = on.find(x => x.color);
-      let st = !known ? unknownState() : (on.length ? on.length + ' von ' + inRoom.length + ' an' : 'Alles aus');
+      let st = !known ? unknownState() : inRoom.length === 1 ? tileState(inRoom[0]) : on.length ? on.length + ' von ' + inRoom.length + ' an' : 'Aus';
       if (known && !reachable.length) st = 'Nicht erreichbar';
       map.set('shr:' + room, { id: 'shr:' + room, kind: 'room', room, devs: inRoom, title: room, state: st,
-        on: on.length > 0, offline: known && !reachable.length, lamp: lit ? lit.color : null, icon: 'room' });
+        on: on.length > 0, offline: known && !reachable.length, lamp: lit ? lit.color : null });
     }
     if (state.ambient) map.set(AMBIENT_TILE, ambientTile(state.ambient));
-    map.set(DISPLAY_TILE, { id: DISPLAY_TILE, kind: 'display', title: 'Display aus', state: 'Musik-Modus', on: false, icon: 'moon' });
+    map.set(DISPLAY_TILE, { id: DISPLAY_TILE, kind: 'display', title: 'Display aus', state: 'Ton läuft weiter', on: false });
     tiles = map;
     tileIds = [...map.keys()];
-    const mainDevs = devs.filter(x => x.room === main);
-    const onCount = mainDevs.filter(x => x.state === 'on' && x.online !== false).length;
-    smartWarn = false;
-    if (smartFails >= 2 && !smartFresh) { smartSummary = 'Smart-Home-Server nicht erreichbar'; smartWarn = true; }
-    else if (smartFails >= 2) { smartSummary = 'Keine Verbindung · Stand von vorhin'; smartWarn = true; }
-    else if (!devs.length) smartSummary = 'Keine Geräte eingerichtet';
-    else if (!smartFresh && !pending.size) smartSummary = main;   // cached or built-in list: nothing known yet
-    else smartSummary = main ? main + ' · ' + (onCount ? plural(onCount, 'Gerät', 'Geräte') + ' an' : 'alles aus') : '';
+    // next to the heading only what needs attention
+    smartWarn = smartFails >= 2;
+    smartNote = smartWarn ? (smartFresh ? 'Keine Verbindung, Stand von vorhin' : 'Server nicht erreichbar') : !devs.length ? 'Keine Geräte eingerichtet' : '';
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* What is on: titles, stills and photos of the day (backend titles.py) */
+  /* ------------------------------------------------------------------ */
+  let shelfOf = {}, photos = [], titlesAt = 0;       // the backend's answer: titles per app, photos, when it was made
+  const turn = new Map();           // app id -> which of its titles comes next
+  const broken = new Map();         // picture url -> when it could not be loaded
+  const media = u => (typeof u !== 'string' || !u ? null : u.startsWith('/') ? BACKEND + u : u);
+  const works = u => !!u && !(Date.now() - broken.get(u) < 120000);
+
+  const titlesOf = id => (TITLE_APPS[id] && shelfOf[TITLE_APPS[id]] || []).filter(t => works(media(t.image)));
+  function titleOf(id) {
+    const list = titlesOf(id);
+    return list.length ? list[(turn.get(id) || 0) % list.length] : null;
+  }
+
+  // Apps without titles show a photo, each of them another one. By name, so that a new order of the row changes nothing.
+  function photoOf(id) {
+    const list = photos.filter(p => works(media(p.image)));
+    const without = favIds.filter(x => !titlesOf(x).length).sort(), k = without.indexOf(id);
+    return list.length && k >= 0 ? list[(k + (turn.get('photos') || 0)) % list.length] : null;
+  }
+
+  async function fetchTitles() {
+    let a;
+    try { a = await api('/api/titles', undefined, 8000); } catch (e) { return; }
+    if (!a || typeof a.apps !== 'object' || !a.apps || a.updated === titlesAt) return;     // an older backend knows no titles
+    const good = list => (Array.isArray(list) ? list.filter(t => t && typeof t.image === 'string') : []);
+    shelfOf = {};
+    for (const k of Object.keys(a.apps)) shelfOf[k] = good(a.apps[k]).filter(t => typeof t.title === 'string' && t.title);
+    photos = good(a.photos);
+    titlesAt = a.updated;
+    paintCards();
+  }
+
+  // the song that plays (the backend reads it for the Spotify-Licht)
+  function nowPlaying() {
+    const t = state.ambient && state.ambient.track;
+    if (!t || typeof t.name !== 'string' || !t.name.trim()) return null;
+    return { name: t.name, artist: t.artist || '', cover: typeof t.cover === 'string' && /^(https:|data:image\/|blob:)/.test(t.cover) ? t.cover : '' };
+  }
+
+  // What a card shows: { key, W, H, radius, title, still | cover, … } for pictures.js, null for its plain plate.
+  // undefined: not known yet, its icon is still loading.
+  function pictureFor(it, card, big) {
+    if (it.kind === 'app' && !card.look && !card.noIcon) return undefined;
+    const icon = big && it.icon && card.look ? { url: it.icon, color: card.look.own || card.look.color, fit: badgeFit(card.look) } : null;
+    const size = big ? BIG : SMALL, base = { W: size.W, H: size.h, radius: size.radius, icon };
+    const song = it.id === SPOTIFY ? nowPlaying() : null;
+    if (song && works(song.cover)) return keyed(Object.assign(base, { cover: song.cover, title: song.name, artist: song.artist }));
+    const t = titleOf(it.id);
+    if (t) return keyed(Object.assign(base, { still: media(t.image), focus: t.focus, logo: media(t.logo), title: t.title }));
+    const p = big ? photoOf(it.id) : null;
+    return p ? keyed(Object.assign(base, { still: media(p.image), focus: null, logo: null, title: it.title })) : null;
+  }
+  const keyed = want => Object.assign(want, { key: [want.still || want.cover, want.title, want.artist || '', want.icon ? want.icon.url : ''].join('|') });
+
+  // A description as it stands under the open card: two lines, whole sentences if possible (style.css: .c-text)
+  const ruler = document.createElement('canvas').getContext('2d');
+  function twoLines(text) {
+    ruler.font = '420 27px "Google Sans Flex", "LG Smart UI", "Segoe UI", sans-serif';
+    return window.Pictures.studio.brief(text, t => ruler.measureText(t).width, BIG.W - 6, 2);
+  }
+
+  // the lines under the open card
+  function textFor(it, big) {
+    if (!big) return { name: it.kind === 'input' ? '' : it.title };
+    if (it.id === SPOTIFY && nowPlaying()) return { note: 'Läuft gerade' };
+    const t = titleOf(it.id);
+    if (t) return { text: twoLines(t.text || ''), note: [it.title, t.note].filter(Boolean).join(' · ') };
+    const p = photoOf(it.id), port = it.kind === 'input' ? it.sub : '';
+    if (!p) return { name: port ? '' : it.title };                    // a plain card: an input says all of it itself
+    return { text: twoLines(p.text || ''), note: [port, p.credit && 'Foto: ' + p.credit].filter(Boolean).join(' · ') };
   }
 
   /* ------------------------------------------------------------------ */
@@ -461,13 +468,12 @@
   /*   bleed  uniform opaque edge -> card takes the icon's own colour      */
   /*   glyph  transparent icon    -> icon on a brand-coloured card         */
   /*   badge  busy opaque edge    -> icon as a rounded tile on a dark card */
-  /* plus an accent colour (most saturated part of the artwork) and the    */
-  /* two strongest hues, the lights of the picture behind the billboard    */
+  /* and how much of the icon its artwork fills                           */
   /* ------------------------------------------------------------------ */
-  const analysisCache = new Map();
+  const looks = new Map();         // icon url -> { mode, color, box: { cw, ch }, ground, own (its real colour), black }
   const lum = ([r, g, b]) => (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
-  const sat = ([r, g, b]) => (Math.max(r, g, b) - Math.min(r, g, b)) / 255;
   const rgb = c => 'rgb(' + c.map(Math.round).join(',') + ')';
+  const GREY = [38, 38, 41], DARK = [26, 26, 28];
 
   function parseColor(str) {
     if (!str) return null;
@@ -477,6 +483,7 @@
     if (h.length === 3) h = h.split('').map(ch => ch + ch).join('');
     return [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16));
   }
+  const inkOn = c => (lum(c) > 0.36 ? '#111' : '#fff');        // writing on a coloured surface
 
   // bounding box (fractions of the icon) of the pixels that belong to the artwork
   function contentBox(px, N, test) {
@@ -490,55 +497,9 @@
         }
       }
     }
-    return x1 < 0 ? { cw: 1, ch: 1 } : { cw: (x1 - x0 + 1) / N, ch: (y1 - y0 + 1) / N };
-  }
-  // percent of the card height the (square) icon image should get so its artwork looks equally big everywhere
-  function artScale(box) {
-    const H = Math.min(0.46 / Math.max(box.ch, 0.05), 1.0 / Math.max(box.cw, 0.05), 0.95);
-    return Math.round(Math.max(H, 0.45) * 100);
-  }
-
-  // saturation-weighted mean colour of the pixels that pass `test` (null if the artwork is grey)
-  function accentOf(px, test) {
-    let w = 0; const acc = [0, 0, 0];
-    for (let i = 0; i < px.length; i += 4) {
-      if (px[i + 3] < 128 || !test(px[i], px[i + 1], px[i + 2])) continue;
-      const c = [px[i], px[i + 1], px[i + 2]];
-      const s = sat(c), l = lum(c);
-      if (l < 0.08 || l > 0.95) continue;
-      const k = s * s;
-      w += k; acc[0] += c[0] * k; acc[1] += c[1] * k; acc[2] += c[2] * k;
-    }
-    if (w < 3) return null;
-    const c = acc.map(v => v / w);
-    return sat(c) > 0.22 ? c : null;
-  }
-
-  // the one or two strongest hues of an image, as pure light: [main, second] or null for grey artwork
-  function paletteOf(px) {
-    const N = 24, bins = Array.from({ length: N }, () => ({ w: 0, c: [0, 0, 0] }));
-    for (let i = 0; i < px.length; i += 4) {
-      if (px[i + 3] < 128) continue;
-      const c = [px[i], px[i + 1], px[i + 2]], s = sat(c);
-      if (s < 0.2) continue;
-      const b = bins[Math.floor(hueOf(c) / 360 * N) % N], k = s * s;
-      b.w += k;
-      for (let j = 0; j < 3; j++) b.c[j] += c[j] * k;
-    }
-    const near = (a, b) => Math.min(Math.abs(a - b), N - Math.abs(a - b));
-    const pull = i => bins.reduce((sum, b, j) => sum + (near(i, j) <= 1 ? b.w : 0), 0);
-    let one = 0;
-    for (let i = 1; i < N; i++) if (pull(i) > pull(one)) one = i;
-    if (pull(one) < 3) return null;
-    const colorAt = i => {
-      const sum = [0, 0, 0]; let w = 0;
-      bins.forEach((b, j) => { if (near(i, j) <= 1) { w += b.w; for (let k = 0; k < 3; k++) sum[k] += b.c[k]; } });
-      return toLight(sum.map(v => v / w));
-    };
-    let two = -1;
-    for (let i = 0; i < N; i++) if (near(i, one) >= 3 && pull(i) > pull(one) * 0.18 && (two < 0 || pull(i) > pull(two))) two = i;
-    const c1 = colorAt(one);
-    return [c1, two < 0 ? turnHue(c1, 30) : colorAt(two)];
+    // measured from the middle: an icon that is not centred must not stick out
+    const reach = (a, b) => Math.max(0.12, 2 * Math.max(N / 2 - a, b + 1 - N / 2) / N);
+    return x1 < 0 ? { cw: 1, ch: 1 } : { cw: Math.min(1, reach(x0, x1)), ch: Math.min(1, reach(y0, y1)) };
   }
 
   // An icon with a gradient keeps it on the whole card: the colours at its left and right side, from top to bottom
@@ -552,8 +513,7 @@
   }
 
   function analyze(img, iconColor) {
-    const brand = parseColor(iconColor);
-    const fallback = { mode: 'badge', color: brand ? brand.map(v => v * 0.5) : [31, 32, 35], accent: brand };
+    const brand = parseColor(iconColor), whole = { cw: 1, ch: 1 };
     try {
       const N = 48;
       const cv = document.createElement('canvas');
@@ -561,22 +521,19 @@
       const ctx = cv.getContext('2d', { willReadFrequently: true });
       ctx.drawImage(img, 0, 0, N, N);
       const px = ctx.getImageData(0, 0, N, N).data;
-      const lights = paletteOf(px);
       const at = (x, y) => { const i = (y * N + x) * 4; return [px[i], px[i + 1], px[i + 2], px[i + 3]]; };
       const edge = [];
       for (let i = 0; i < N; i++) edge.push(at(i, 0), at(i, N - 1), at(0, i), at(N - 1, i));
       const opaqueEdge = edge.filter(p => p[3] > 200);
-      const brandSat = brand && sat(brand) > 0.25 ? brand : null;
       if (opaqueEdge.length < edge.length * 0.5) {
         // transparent icon: pick a card colour that contrasts with the glyph
         let n = 0, sum = 0;
         for (let i = 0; i < px.length; i += 4) if (px[i + 3] > 128) { n++; sum += lum([px[i], px[i + 1], px[i + 2]]); }
         const glyphLight = n ? sum / n > 0.55 : true;
-        let color = brand || [38, 40, 44];
-        if (glyphLight && lum(color) > 0.7) color = [38, 40, 44];
+        let color = brand || GREY;
+        if (glyphLight && lum(color) > 0.7) color = GREY;
         if (!glyphLight && lum(color) < 0.3) color = [233, 233, 238];
-        const accent = accentOf(px, () => true) || brandSat || (sat(color) > 0.25 ? color : null);
-        return { mode: 'glyph', color, accent, lights, art: artScale(contentBox(px, N, (r, g, b, a) => a > 64)) };
+        return { mode: 'glyph', color, box: contentBox(px, N, (r, g, b, a) => a > 64), ground: null };
       }
       const mean = [0, 1, 2].map(k => opaqueEdge.reduce((s, p) => s + p[k], 0) / opaqueEdge.length);
       const dist = opaqueEdge.map(p => Math.max(Math.abs(p[0] - mean[0]), Math.abs(p[1] - mean[1]), Math.abs(p[2] - mean[2])))
@@ -584,170 +541,61 @@
       const differs = (r, g, b) => Math.max(Math.abs(r - mean[0]), Math.abs(g - mean[1]), Math.abs(b - mean[2])) > 40;
       if (dist[Math.floor(dist.length * 0.9)] < 26) {
         const box = contentBox(px, N, (r, g, b, a) => a > 128 && differs(r, g, b));
-        const accent = accentOf(px, differs) || (sat(mean) > 0.25 ? mean : null) || brandSat;
-        return { mode: 'bleed', color: mean, accent, lights, art: artScale(box), ground: groundOf(at, N, mean) };
+        // a black card would be lost on the black screen: it becomes a dark grey, and the black of the icon transparent
+        if (lum(mean) < 0.045) return { mode: 'bleed', color: DARK, own: mean, box, ground: null, black: true };
+        return { mode: 'bleed', color: mean, box, ground: groundOf(at, N, mean) };
       }
       let n = 0; const avg = [0, 0, 0];
       for (let i = 0; i < px.length; i += 4) if (px[i + 3] > 128) { n++; avg[0] += px[i]; avg[1] += px[i + 1]; avg[2] += px[i + 2]; }
-      const accent = accentOf(px, () => true) || brandSat;
-      return { mode: 'badge', color: avg.map(v => (v / Math.max(n, 1)) * 0.42), accent, lights };
+      return { mode: 'badge', color: avg.map(v => (v / Math.max(n, 1)) * 0.42), box: whole, ground: null };
     } catch (e) {
-      return fallback;      // canvas not readable: keep a safe look
+      return { mode: 'badge', color: brand ? brand.map(v => v * 0.5) : GREY, box: whole, ground: null };      // canvas not readable: keep a safe look
     }
   }
 
-  const looks = new WeakMap();   // card element -> the look of its icon
-  function applyLook(el, look) {
-    looks.set(el, look);
-    el.classList.remove('bleed', 'glyph', 'badge');
-    el.classList.add(look.mode);
-    el.style.setProperty('--c', rgb(look.color));
-    if (look.art) el.style.setProperty('--art', look.art + '%'); else el.style.removeProperty('--art');
-    const g = look.ground;
-    el.querySelector('.plate').style.backgroundImage = g ? 'linear-gradient(180deg, ' + g.map((c, i) => rgb(c) + ' ' + (50 + look.art * (i / 4 - 0.5)).toFixed(1) + '%').join(', ') + ')' : '';
+  // the picture of a black icon with its black taken out, so that it can stand on any colour
+  function withoutBlack(img) {
+    const cv = document.createElement('canvas'), x = cv.getContext('2d', { willReadFrequently: true });
+    cv.width = cv.height = Math.max(img.naturalWidth, img.naturalHeight, 1);
+    x.drawImage(img, 0, 0, cv.width, cv.height);
+    const d = x.getImageData(0, 0, cv.width, cv.height), p = d.data;
+    for (let i = 0; i < p.length; i += 4) {
+      const a = Math.max(p[i], p[i + 1], p[i + 2]) / 255;
+      if (a > 0) for (let k = 0; k < 3; k++) p[i + k] = p[i + k] / a;
+      p[i + 3] *= a;
+    }
+    x.putImageData(d, 0, 0);
+    return cv;
   }
 
-  /* ------------------------------------------------------------------ */
-  /* Light: which picture lies behind the billboard, and in which colours */
-  /* ------------------------------------------------------------------ */
-  const mix = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
-  const dimmed = (c, k) => c.map(v => Math.round(Math.max(0, Math.min(255, v * k))));
-  const WHITE = [255, 255, 255], OFF = [0, 0, 0], MOON = [90, 120, 184];
-
-  function hueOf([r, g, b]) {
-    const max = Math.max(r, g, b), c = max - Math.min(r, g, b);
-    if (!c) return 0;
-    const h = max === r ? ((g - b) / c) % 6 : max === g ? (b - r) / c + 2 : (r - g) / c + 4;
-    return (h * 60 + 360) % 360;
+  // The (square) icon image is drawn as large as its artwork needs, so that all logos look equally big.
+  function iconSize(look, size) {
+    if (look.mode === 'badge') return Math.round(size.w * 0.52);
+    const [w, h] = size === BIG ? [112, 92] : [84, 62];
+    return Math.round(Math.min(w / look.box.cw, h / look.box.ch, size.w));
   }
-  // a colour as it would leave a lamp: full value, not too pale
-  function toLight(c) {
-    const max = Math.max(c[0], c[1], c[2]) || 1, s = (max - Math.min(c[0], c[1], c[2])) / max;
-    return parseColor(hsvHex(hueOf(c), s < 0.12 ? s : Math.max(0.62, s)));
-  }
-  function turnHue(c, deg) {
-    const max = Math.max(c[0], c[1], c[2]) || 1;
-    return parseColor(hsvHex((hueOf(c) + deg + 360) % 360, (max - Math.min(c[0], c[1], c[2])) / max));
-  }
+  const ownColor = look => rgb(look.own || look.color);
+  // the size of the small icon in the corner of a picture, as a share of its tile
+  const badgeFit = look => (look.mode === 'badge' || look.ground ? 1 : Math.min(1.7, 0.66 / Math.max(look.box.cw, look.box.ch)));
 
-  // a picture in an app's colours: main light, second light, and the hot edges as a pale tint of the main one
-  const inColors = (name, c1, c2) => ({ scene: name, colors: [dimmed(c1, 1), dimmed(c2, 1), dimmed(mix(c1, WHITE, 0.78), 1)] });
-
-  const PLAIN = inColors('matrix', [91, 107, 134], [63, 74, 96]);
-  const SPARK = { scene: 'spark', colors: [[63, 127, 255], [160, 75, 255], [255, 106, 176]] };
-  const NIGHT_OUT = { scene: 'eclipse', colors: [[168, 85, 247], [91, 43, 216], [246, 232, 255]] };
-
-  function hash(str) {
-    let v = 7;
-    for (let i = 0; i < str.length; i++) v = (v * 31 + str.charCodeAt(i)) >>> 0;
-    return v;
-  }
-
-  function itemScene(it, el) {
-    if (it.id === WETTER_APP) return weatherScene();
-    if (it.glyph === 'pc') return inColors('matrix', [58, 123, 255], [138, 77, 255]);
-    const def = APP_SCENE[it.id];
-    if (def && !def[1]) return { scene: def[0], colors: null };
-    if (def) return inColors(def[0], parseColor(def[1]), parseColor(def[2]));
-    if (it.kind !== 'app') return inColors('matrix', [95, 127, 176], [63, 90, 144]);
-    const look = el && looks.get(el), brand = parseColor(it.iconColor);
-    const pair = (look && look.lights) || (brand && sat(brand) > 0.25 ? [toLight(brand), turnHue(toLight(brand), 30)] : null);
-    return pair ? inColors(OTHER_SCENES[hash(it.id) % OTHER_SCENES.length], pair[0], pair[1]) : PLAIN;
-  }
-
-  // a lamp in its real colour and brightness; switched off, only the moon shines through the window
-  function lampScene(d) {
-    const name = d.type === 'plug' ? 'ring' : 'lamp';
-    if (d.state !== 'on' || d.online === false) return { scene: name, colors: [OFF, dimmed(MOON, d.online === false ? 0.4 : 0.6), OFF] };
-    const c = parseColor(lampOf({ kind: 'dev', dev: d, lamp: d.color })) || [255, 207, 138];
-    const b = d.type === 'light' && num(d.brightness) ? Math.max(0.05, Math.min(1, d.brightness / 100)) : 0.8;
-    return { scene: name, colors: [dimmed(c, 0.32 + 0.92 * b), dimmed(MOON, 0.34 - 0.18 * b), dimmed(mix(c, WHITE, 0.62), 0.16 + 0.96 * b)] };
-  }
-
-  // a room: one hanging lamp per light, each in its own colour (the picture has three)
-  function roomScene(devs) {
-    const lights = devs.filter(d => d.type === 'light');
-    if (lights.length < 2) return lampScene(lights[0] || devs[0]);
-    const one = d => (d.state === 'on' && d.online !== false
-      ? dimmed(parseColor(d.color) || [255, 207, 138], 0.4 + 0.7 * (num(d.brightness) ? d.brightness / 100 : 1)) : [29, 38, 55]);
-    return { scene: 'rooms', colors: [0, 1, 2].map(i => one(lights[i % lights.length])) };
-  }
-
-  // day, dusk or night: sunrise and sunset for the middle of Germany (good to about 20 minutes, no location needed)
+  // is it dark outside? Sunrise and sunset for the middle of Germany (good to about 20 minutes, no location needed)
   let previewHour = null;          // PC preview only
-  function skyNow(now) {
-    now = now || new Date();
-    if (previewHour != null) { now = new Date(now); now.setHours(Math.floor(previewHour), previewHour % 1 * 60); }
+  function isNight() {
+    const now = new Date();
+    if (previewHour != null) now.setHours(Math.floor(previewHour), previewHour % 1 * 60);
     const day = Math.round((now - new Date(now.getFullYear(), 0, 0)) / 86400000);
     const decl = -23.44 * Math.cos((day + 10) * 2 * Math.PI / 365) * Math.PI / 180, lat = 51 * Math.PI / 180;
     const half = Math.acos(Math.max(-1, Math.min(1, (Math.sin(-0.0145) - Math.sin(lat) * Math.sin(decl)) / (Math.cos(lat) * Math.cos(decl))))) * 12 / Math.PI;
     const b = (day - 81) * 2 * Math.PI / 364;
     const noon = 12 + (-now.getTimezoneOffset() / 60 - 10 / 15) - (9.87 * Math.sin(2 * b) - 7.53 * Math.cos(b) - 1.5 * Math.sin(b)) / 60;
-    const t = now.getHours() + now.getMinutes() / 60, edge = Math.min(Math.abs(t - (noon - half)), Math.abs(t - (noon + half)));
-    return edge < 0.7 ? 'dusk' : (t > noon - half && t < noon + half ? 'day' : 'night');
-  }
-
-  function weatherScene() {
-    const cur = lastWeather && lastWeather.current;
-    if (!cur || !num(cur.temperature_2m)) return PLAIN;
-    const sky = skyNow(), icon = (WMO_MAP[cur.weather_code] || ['cloud'])[0];
-    const name = icon === 'sun' || cur.weather_code === 1 ? { day: 'w-clear', dusk: 'w-dusk', night: 'w-night' }[sky]
-      : icon === 'partly' ? { day: 'w-partly', dusk: 'w-dusk', night: 'w-nightcloud' }[sky]
-        : icon === 'cloud' ? (sky === 'night' ? 'w-nightcloud' : 'w-cloud') : 'w-' + icon;
-    return { scene: name, colors: null };
-  }
-
-  /* the song that plays: its cover, and a picture in the cover's colours */
-  const covers = new Map();        // cover url -> { ok, lights: [main, second] | null (grey or not readable), done: promise }
-  function nowPlaying() {
-    const a = state.ambient, t = a && a.track;
-    return t && typeof t.name === 'string' && t.name.trim() ? { name: t.name, artist: t.artist || '', cover: coverUrl(t.cover), color: parseColor(a.color) } : null;
-  }
-  const coverUrl = u => (typeof u === 'string' && /^(https:|data:image\/)/.test(u) ? u : '');
-
-  // Load a cover and find its colours. Resolves in any case, after `limit` ms at the latest.
-  // The cover host allows reading pixels; if it ever does not, the song's own colour is enough.
-  function readCover(url, limit) {
-    if (!url) return Promise.resolve();
-    let c = covers.get(url);
-    if (!c) {
-      c = { ok: false, lights: null };
-      covers.set(url, c);
-      c.done = new Promise(resolve => {
-        const img = new Image();
-        img.crossOrigin = 'anonymous';
-        img.onload = () => {
-          c.ok = true;
-          try {
-            const cv = document.createElement('canvas');
-            cv.width = 48; cv.height = 48;
-            const ctx = cv.getContext('2d', { willReadFrequently: true });
-            ctx.drawImage(img, 0, 0, 48, 48);
-            c.lights = paletteOf(ctx.getImageData(0, 0, 48, 48).data);
-          } catch (e) { /* the song's colour */ }
-          resolve();
-          const now = nowPlaying();
-          if (now && now.cover === url) refreshBillboard();          // later than the limit: the song is on screen already
-        };
-        img.onerror = () => resolve();
-        img.src = url;
-      });
-      while (covers.size > 12) covers.delete(covers.keys().next().value);
-    }
-    return Promise.race([c.done, new Promise(resolve => setTimeout(resolve, limit))]);
-  }
-
-  function songScene(song) {
-    const read = covers.get(song.cover);
-    if (read && read.lights) return inColors('pulse', read.lights[0], read.lights[1]);
-    if (song.color && sat(song.color) > 0.12) { const c = toLight(song.color); return inColors('pulse', c, turnHue(c, 34)); }
-    return inColors('pulse', [150, 170, 205], [92, 104, 150]);
+    return Math.abs(now.getHours() + now.getMinutes() / 60 - noon) > half;
   }
 
   /* ------------------------------------------------------------------ */
-  /* Cards and rows                                                      */
+  /* Cards, tiles and rows                                                */
   /* ------------------------------------------------------------------ */
-  const els = new Map();   // focus key -> element
+  const ui = new Map();            // row key -> { type, section, strip, title, note, top, armed }
+  const tileEls = new Map();       // tile id -> element
 
   function h(tag, cls, text) {
     const e = document.createElement(tag);
@@ -757,7 +605,7 @@
   }
 
   // The browser also reports a mouse move when the page moves under a resting pointer. That must not change the
-  // focus: a row that slides away beneath the pointer would drag the focus along, row by row.
+  // focus: a row that slides away beneath the pointer would drag the focus along, card by card.
   let pointerAt = '';
   const whereIs = e => e.clientX + ',' + e.clientY;
   const pointerMoved = e => whereIs(e) !== pointerAt;      // elements ask first, then the document notes the new place
@@ -784,76 +632,90 @@
     });
   }
 
-  function faceFor(it) {
-    const face = h('div', 'face');
-    face.innerHTML = '<span class="face-icon">' + svg(it.glyph) + '</span>';
-    const text = h('div', 'face-text');
-    text.appendChild(h('div', 'face-title'));
-    text.appendChild(h('div', 'face-sub'));
-    face.appendChild(text);
-    return face;
+  function dressCard(card) {
+    card.el.dataset.key = card.key;
+    card.el.setAttribute('role', 'button');
+    card.shown = '';                               // key of the picture on it ('': plain plate)
+    bindPointer(card.el);
   }
 
-  function createCard(it) {
-    const el = h('div', 'card ' + it.kind + (it.id === WETTER_APP ? ' weather' : '') + (it.glyph === 'pc' ? ' pc' : ''));
-    el.setAttribute('role', 'button');
-    const plate = h('div', 'plate');
-    el.appendChild(plate);
-    if (it.kind === 'app') {
-      const img = document.createElement('img');
-      img.className = 'art';
-      img.alt = '';
-      img.draggable = false;
-      img.decoding = 'async';
-      plate.appendChild(img);
-    } else {
-      plate.appendChild(faceFor(it));
-    }
-    bindPointer(el);
-    return el;
+  // the colour of the narrow card and of its plate, and the size of its icon
+  function wear(card, look, size) {
+    const s = iconSize(look, size), st = card.el.style;
+    card.el.classList.toggle('bleed', look.mode === 'bleed');
+    card.el.classList.toggle('badge', look.mode === 'badge');
+    st.setProperty('--c', rgb(look.color));
+    st.setProperty('--ico', s + 'px');
+    st.setProperty('--ground', look.ground ? wash(look.ground, s / size.h) : 'none');
   }
 
-  // load an app icon into `img` and give `el` the matching look
-  function loadIcon(el, img, it, onFail) {
-    if (el.dataset.icon === String(it.icon)) return;
-    el.dataset.icon = String(it.icon);
-    const cached = it.icon && analysisCache.get(it.icon);
-    const brand = parseColor(it.iconColor);
-    applyLook(el, cached || { mode: 'badge', color: brand ? brand.map(v => v * 0.5) : [31, 32, 35], accent: brand });
-    if (!it.icon) { img.style.display = 'none'; onFail(); return; }
+  // The gradient of an icon on its card: the same colours behind the icon, and above and below it goes on in the same
+  // direction. share: the part of the height that the icon takes.
+  function wash(ground, share) {
+    const n = ground.length - 1, far = Math.min(1, (1 / share - 1) / 2) * 2.4;
+    const beyond = (edge, next) => edge.map((v, k) => Math.max(0, Math.min(255, v + (v - next[k]) * far)));
+    const stops = [[beyond(ground[0], ground[1]), 0], ...ground.map((c, i) => [c, 50 + share * 100 * (i / n - 0.5)]), [beyond(ground[n], ground[n - 1]), 100]];
+    return 'linear-gradient(180deg, ' + stops.map(([c, y]) => rgb(c) + ' ' + y.toFixed(1) + '%').join(', ') + ')';
+  }
+
+  function nameFace(card, name, sub) {             // no icon: the name in type
+    card.logo.textContent = '';
+    const box = h('div', 'name');
+    box.appendChild(h('b', '', name));
+    if (sub) box.appendChild(h('small', '', sub));
+    card.logo.appendChild(box);
+  }
+
+  function loadIcon(card, it, size) {
+    if (card.iconUrl === it.icon) return;
+    const brand = parseColor(it.iconColor), url = it.icon;
+    card.iconUrl = url;
+    card.look = null;
+    card.noIcon = !url;
+    wear(card, looks.get(url) || { mode: 'bleed', color: brand || GREY, box: { cw: 1, ch: 1 }, ground: null }, size);
+    if (!url) { nameFace(card, it.title); return; }
+    const img = document.createElement('img');
+    img.alt = '';
+    img.draggable = false;
     img.onload = () => {
-      if (el.dataset.icon !== String(it.icon)) return;
-      let look = analysisCache.get(it.icon);
-      if (!look) { look = analyze(img, it.iconColor); analysisCache.set(it.icon, look); }
-      applyLook(el, look);
-      if (els.get(focusId) === el) refreshBillboard();   // late icon: refresh the colours
+      if (card.iconUrl !== url) return;
+      const look = looks.get(url) || analyze(img, it.iconColor);
+      looks.set(url, look);
+      card.look = look;
+      wear(card, look, size);
+      if (look.black && img.parentNode) img.replaceWith(withoutBlack(img));
+      paintCards();
     };
-    img.onerror = () => { if (el.dataset.icon === String(it.icon)) { img.style.display = 'none'; onFail(); } };
-    img.style.display = '';
-    img.src = it.icon;
+    img.onerror = () => { if (card.iconUrl === url) { card.noIcon = true; nameFace(card, it.title); paintCards(); } };
+    img.src = url;
+    card.logo.textContent = '';
+    card.logo.appendChild(img);
   }
 
-  function updateCard(el, it) {
-    el.setAttribute('aria-label', it.title);
-    if (it.kind === 'app') {
-      loadIcon(el, el.querySelector('.art'), it, () => letterFace(el, it));
-    } else {
-      el.querySelector('.face-title').textContent = it.title;
-      const sub = el.querySelector('.face-sub');
-      sub.textContent = '';
-      if (it.kind === 'input' && !it.noDot) sub.appendChild(h('i', 'dot' + (it.connected ? ' on' : '')));
-      sub.appendChild(document.createTextNode(it.sub || ''));
+  function updateCard(card, it, big) {
+    card.el.setAttribute('aria-label', it.title);
+    if (it.kind === 'app') loadIcon(card, it, big ? BIG : SMALL);
+    else {
+      const face = it.kind === 'input' ? it.title + '|' + it.sub : it.id === WETTER_APP ? weatherIcon() : 'more';
+      if (card.faceKey !== face) {
+        card.faceKey = face;
+        if (it.kind === 'input') nameFace(card, it.title, it.sub); else card.logo.innerHTML = '<div class="line">' + svg(face) + '</div>';
+      }
     }
+    if (!card.shown) writeText(card, textFor(it, big), false);        // with a picture the text changes together with it
   }
 
-  function letterFace(el, it) {     // app without a usable icon: show its name on the card
-    const plate = el.querySelector('.plate');
-    if (plate.querySelector('.face')) return;
-    const face = h('div', 'face');
-    const text = h('div', 'face-text');
-    text.appendChild(h('div', 'face-title', it.title));
-    face.appendChild(text);
-    plate.appendChild(face);
+  // The lines under a card. fade: the old ones go, the new ones come (the picture above is changing in the same moment).
+  function writeText(card, t, fade) {
+    const key = JSON.stringify(t);
+    if (card.textKey === key) return;
+    card.textKey = key;
+    const old = [...card.caption.children], box = h('div', 'lines');
+    for (const [k, cls] of [['name', 'c-name'], ['text', 'c-text'], ['note', 'c-note']]) if (t[k]) box.appendChild(h('div', cls, t[k]));
+    card.caption.appendChild(box);
+    if (!fade) { for (const o of old) o.remove(); return; }
+    box.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 420, delay: 160, easing: 'ease', fill: 'backwards' });
+    for (const o of old) o.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 220, easing: 'ease', fill: 'forwards' }).onfinish = () => o.remove();
   }
 
   function ago(t) {
@@ -866,133 +728,104 @@
   }
 
   /* smart home tiles */
-  function createTile(t) {
-    const el = h('div', 'card tile ' + t.kind);
-    el.setAttribute('role', 'button');
-    el.innerHTML = '<div class="plate"><div class="t-light"></div><div class="t-face"><span class="t-icon"></span><i class="t-level"><b></b></i>' +
-      '<div class="t-meta"><div class="t-name"></div><div class="t-state"></div></div></div></div>';
-    bindPointer(el);
-    return el;
-  }
-
-  function lampOf(t) {
-    return t.lamp || (t.kind === 'dev' && t.dev.type === 'plug' ? '#7ee0a1' : '#ffcf8a');
-  }
+  const lampOf = t => t.lamp || (t.kind === 'dev' && t.dev.type === 'plug' ? '#34c759' : '#ffcf8a');
 
   function updateTile(el, t) {
-    const on = t.on && !t.offline;
-    el.classList.toggle('on', !!on);
+    const on = !!t.on && !t.offline;
+    el.classList.toggle('on', on);
     el.classList.toggle('offline', !!t.offline);
-    const iconEl = el.querySelector('.t-icon');
-    if (iconEl.dataset.icon !== t.icon) { iconEl.dataset.icon = t.icon; iconEl.innerHTML = svg(t.icon); }
-    el.querySelector('.t-name').textContent = t.title;
-    el.querySelector('.t-state').textContent = t.state;
+    el.children[0].textContent = t.title;
+    el.children[1].textContent = t.state;
     el.setAttribute('aria-label', t.title + ', ' + t.state);
-    if (!on) return;                       // keeps its colour while the light fades out
-    // a lamp that is on fills its tile with its light; the writing turns dark or white to stay readable
-    const lamp = parseColor(lampOf(t)) || [255, 207, 138];
-    const level = t.kind === 'dev' && t.dev.type === 'light' && num(t.dev.brightness) ? Math.max(0, Math.min(1, t.dev.brightness / 100)) : null;
-    const lit = level == null ? 1 : 0.62 + 0.38 * level;
-    el.classList.toggle('level', level != null);
-    if (level != null) el.style.setProperty('--p', level.toFixed(3));
-    el.style.setProperty('--lamp', rgb(mix(lamp, WHITE, 0.1)));
-    el.style.setProperty('--lamp-deep', rgb(dimmed(lamp, 0.74)));
-    el.style.setProperty('--lit', lit.toFixed(2));
-    el.style.setProperty('--ink', inkOn(mix([21, 23, 28], lamp, lit)));
+    if (on) el.style.setProperty('--lamp', lampOf(t));             // keeps its colour while the tile goes dark
   }
-  const inkOn = c => (lum(c) > 0.36 ? '#14100a' : '#fff');
 
-  // put elements for `keys` into `container` in order, reusing existing ones
-  function place(container, keys, get, create, update) {
-    keys.forEach((key, i) => {
-      const it = get(key);
-      let el = els.get(key);
-      if (el && el.dataset.kind !== it.kind) { el.remove(); els.delete(key); el = null; }
-      if (!el) { el = create(it); el.dataset.kind = it.kind; el.dataset.key = key; els.set(key, el); }
-      update(el, it);
-      if (container.children[i] !== el) container.insertBefore(el, container.children[i] || null);
+  function placeTiles(u) {
+    tileIds.forEach((id, i) => {
+      const t = tiles.get(id);
+      let el = tileEls.get(id);
+      if (!el) {
+        el = h('div', 'tile');
+        el.dataset.key = id;
+        el.setAttribute('role', 'button');
+        el.appendChild(h('b', ''));
+        el.appendChild(h('span', ''));
+        bindPointer(el);
+        tileEls.set(id, el);
+      }
+      updateTile(el, t);
+      if (u.strip.track.children[i] !== el) u.strip.track.insertBefore(el, u.strip.track.children[i] || null);
+      el.style.left = i * (TILES.w + TILES.gap) + 'px';
     });
-    while (container.children.length > keys.length) container.lastElementChild.remove();
+    for (const [id, el] of tileEls) if (!tiles.has(id)) { el.remove(); tileEls.delete(id); }
+    u.strip.count(tileIds.length);
+    u.note.textContent = smartNote;
+    u.note.classList.toggle('warn', smartWarn);
   }
 
-  let revealed = false;       // the sections have risen in once (start())
-  const rowEls = new Map();   // row key -> {section, title, sub, track}
-  function rowEl(r, i) {
-    let re = rowEls.get(r.key);
-    if (!re) {
-      const section = h('section', 'row ' + r.type + (revealed ? '' : ' reveal'));
-      section.dataset.row = r.key;
+  function rowUi(r) {
+    let u = ui.get(r.key);
+    if (u) return u;
+    const type = r.type === 'tiles' ? 'tiles' : r.key === 'favs' ? 'big' : 'small';
+    u = { type, section: h('section', 'row ' + type), title: h('span', 'row-title'), note: h('span', 'row-note'), top: 0, armed: type === 'big' };
+    u.section.dataset.row = r.key;
+    if (type !== 'big') {
       const head = h('div', 'row-head');
-      const title = h('span', 'row-title');
-      const sub = h('span', 'row-sub');
-      head.appendChild(title); head.appendChild(sub);
-      const track = h('div', 'track');
-      section.appendChild(head); section.appendChild(track);
-      re = { section, title, sub, track, scrollX: 0 };
-      rowEls.set(r.key, re);
+      head.appendChild(u.title);
+      head.appendChild(u.note);
+      u.section.appendChild(head);
     }
-    re.section.style.setProperty('--d', Math.min(i, 4) * 70 + 70 + 'ms');
-    re.title.textContent = r.title;
-    return re;
+    const strip = h('div', 'strip');
+    u.section.appendChild(strip);
+    u.strip = type === 'tiles' ? createShelf(strip, TILES) : createRow(strip, type === 'big' ? BIG : SMALL, dressCard);
+    if (type === 'big') u.strip.arm(true);
+    ui.set(r.key, u);
+    return u;
   }
 
   // re-ranking while a menu is open or a card is being moved would shuffle things under the user's hand
-  let renderPending = false;
+  let renderPending = false, pageEnd = 0;
   function requestRender() { if (mode !== 'home') renderPending = true; else render(); }
   function flushRender() { if (renderPending && mode === 'home') { renderPending = false; render(); } }
 
-  function render() {
+  function render(animate) {
     items = buildItems();
     buildRows();
     buildTiles();
     const smart = rows.find(r => r.key === 'smart');
     smart.ids = tileIds; smart.keys = tileIds;
-    rows.forEach((r, i) => {
-      const re = rowEl(r, i);
-      if (scrollerEl.children[i] !== re.section) scrollerEl.insertBefore(re.section, scrollerEl.children[i] || null);
-      if (r.type === 'tiles') {
-        place(re.track, r.keys, k => tiles.get(k), createTile, updateTile);
-        setSmartSub(re);
-      } else {
-        place(re.track, r.keys, k => items.get(itemIdOf(k)), createCard, updateCard);
-        re.sub.textContent = r.key === 'favs' ? '' : String(r.ids.length);
-      }
-    });
-    while (scrollerEl.children.length > rows.length) {
-      const gone = scrollerEl.lastElementChild;
-      rowEls.delete(gone.dataset.row);
-      gone.remove();
-    }
-    const live = new Set(PILLS.map(p => p[0]));
-    for (const r of rows) for (const k of r.keys) live.add(k);
-    for (const k of [...els.keys()]) if (!live.has(k)) els.delete(k);
-    layoutDirty = true;
     let key = focusId;
     // right after Home the focus belongs on the first card, even when the app list arrives a moment
     // later and re-sorts the row (the old first app would otherwise drag the focus to its new place)
     if (homeStartUntil > Date.now()) key = firstId();
-    else if (!key || !els.has(key)) key = (key && findKey(itemIdOf(key))) || firstId();
+    else if (!key || !posOf(key)) key = (key && findKey(itemIdOf(key))) || firstId();
+    let y = ROW_TOP;
+    rows.forEach((r, i) => {
+      const u = rowUi(r);
+      if (scrollerEl.children[i] !== u.section) scrollerEl.insertBefore(u.section, scrollerEl.children[i] || null);
+      u.top = y;
+      u.section.style.top = y + 'px';
+      y += BLOCK[u.type];
+      u.title.textContent = r.title;
+      if (u.type === 'tiles') { placeTiles(u); return; }
+      const k = r.keys.indexOf(key), was = u.strip.cards[u.strip.open];
+      const open = u.type === 'small' ? (k >= 0 && !byPointer ? k : null) : k >= 0 && !byPointer ? k : Math.max(0, was ? r.keys.indexOf(was.key) : 0);
+      u.strip.set(r.keys, r.keys.length ? open : null, animate && u.type === 'big');
+      for (const c of u.strip.cards) updateCard(c, items.get(itemIdOf(c.key)), u.type === 'big');
+    });
+    pageEnd = y;
+    for (const [k, u] of ui) if (!rows.some(r => r.key === k)) { u.section.remove(); ui.delete(k); }
     setFocus(key, { instant: !focusId, fromPointer: byPointer && key === focusId });
-  }
-
-  function setSmartSub(re) {
-    re.sub.textContent = smartSummary;
-    re.sub.classList.toggle('warn', smartWarn);
+    paintCards();
   }
 
   function renderTiles() {
-    const before = tileIds.join();
     buildTiles();
-    const smart = rows.find(r => r.key === 'smart');
-    const re = rowEls.get('smart');
-    if (!smart || !re) return;
+    const smart = rows.find(r => r.key === 'smart'), u = ui.get('smart');
+    if (!smart || !u) return;
     smart.ids = tileIds; smart.keys = tileIds;
-    place(re.track, tileIds, k => tiles.get(k), createTile, updateTile);
-    setSmartSub(re);
-    for (const k of [...els.keys()]) if ((k.startsWith('shd:') || k.startsWith('shr:') || k === AMBIENT_TILE) && !tiles.has(k)) els.delete(k);
-    if (tileIds.join() !== before) layoutDirty = true;
-    if (focusId && !els.has(focusId)) setFocus(tileIds[0] || firstId());
-    else if (focusId && tiles.has(focusId)) refreshBillboard();
+    placeTiles(u);
+    if (focusId && !posOf(focusId)) setFocus(tileIds[0] || firstId());
   }
 
   // first key showing item `id` (the same app can be in two rows)
@@ -1000,47 +833,20 @@
     for (const r of rows) { const i = r.ids.indexOf(id); if (i >= 0) return r.keys[i]; }
     return null;
   }
-  const firstId = () => (rows[0] && rows[0].keys[0]) || (rows[1] && rows[1].keys[0]) || PILLS[0][0];
+  const firstId = () => (rows[0] && rows[0].keys[0]) || (rows[1] && rows[1].keys[0]) || BAR[0][0];
 
   /* ------------------------------------------------------------------ */
-  /* Focus, navigation, sliding rows                                     */
+  /* Focus and navigation                                                */
   /* ------------------------------------------------------------------ */
   let focusId = null;            // focus key
   let homeStartUntil = 0;        // after Home: keep the focus on the first card while the row re-sorts
   let mode = 'home';             // 'home' | 'menu' | 'move'
-  let layoutDirty = true;
-  let geom = [];                 // per navigable row: {top, xs, ws, maxScroll}
-  let scrollY = 0;
-  let topRow = 1;                // the row right under the billboard
-  let byPointer = false;         // the pointer set the focus: what it points at stays where it is
-  let heading = 'down';          // last direction of the focus: the billboard text slides the same way
-  let pushedRow = null;          // row element whose cards are currently pushed aside
-  const PUSH = { cards: 28, tiles: 15 };
-  const GROW = { cards: 1.14, tiles: 1.1 };   // --s of the focused card (style.css)
-  const ROWS_TOP = 512;          // --rows-top
+  let byPointer = false;         // the pointer set the focus: nothing moves under it
+  let busyUntil = 0, restTimer = 0;
+  const page = mover(0, [[scrollerEl, y => 'translate3d(0, ' + -Math.round(y * 100) / 100 + 'px, 0)']]);
 
-  // navigable rows: the pills on top, then the card/tile rows
-  const navRows = () => [{ key: 'pills', type: 'pills', keys: PILLS.map(p => p[0]) }, ...rows];
-
-  function measure() {
-    if (!layoutDirty) return;
-    layoutDirty = false;
-    geom = navRows().map(r => {
-      if (r.type === 'pills') {
-        const xs = [], ws = [];
-        for (const [, el] of PILLS) { const b = el.getBoundingClientRect(); xs.push(b.left); ws.push(b.width); }
-        return { top: 0, xs, ws, maxScroll: 0 };
-      }
-      const re = rowEls.get(r.key);
-      const kids = re ? [...re.track.children] : [];
-      const xs = kids.map(k => k.offsetLeft), ws = kids.map(k => k.offsetWidth);
-      const last = kids[kids.length - 1];
-      const trackW = last ? last.offsetLeft + last.offsetWidth - SIDE : 0;   // offsetLeft includes the track padding (SIDE)
-      const over = trackW - (VIEW_W - 2 * SIDE);   // tiles slide too when there are many devices (flex rounding: ignore < 4 px)
-      return { top: re ? re.section.offsetTop : 0, y: re ? re.section.offsetTop + re.track.offsetTop : 0, h: last ? last.offsetHeight : 0,
-        xs, ws, maxScroll: over > 4 ? over : 0 };
-    });
-  }
+  // navigable rows: the top bar, then the card/tile rows
+  const navRows = () => [{ key: 'bar', type: 'bar', keys: BAR.map(b => b[0]) }, ...rows];
 
   function posOf(key) {
     const nr = navRows();
@@ -1048,513 +854,350 @@
     return null;
   }
 
-  // horizontal centre of a card as it appears on screen (row scroll included)
-  function visualX(r, c) {
-    const g = geom[r];
-    if (!g || !g.xs.length) return VIEW_W / 2;
-    c = Math.max(0, Math.min(c, g.xs.length - 1));
-    const re = r > 0 ? rowEls.get(navRows()[r].key) : null;
-    return g.xs[c] + g.ws[c] / 2 - (re ? re.scrollX : 0);
+  function elOf(key) {
+    const bar = BAR.find(b => b[0] === key);
+    if (bar) return bar[1];
+    if (tileEls.has(key)) return tileEls.get(key);
+    const card = cardOf(key);
+    return card ? card.el : null;
+  }
+  function cardOf(key) {
+    const u = ui.get(String(key).split('|')[0]);
+    return u && u.type !== 'tiles' ? u.strip.card(key) : null;
+  }
+
+  // where the thing stands on screen once everything rests
+  function rectOf(key) {
+    const pos = posOf(key), u = pos && ui.get(pos.row.key);
+    if (!u) return null;                                   // the top bar has no cards
+    const at = u.strip.at(pos.c);
+    return { left: at.x, top: u.top + (u.type === 'big' ? 0 : HEAD) - page.to, width: at.w, height: (u.type === 'tiles' ? TILES : u.type === 'big' ? BIG : SMALL).h };
   }
 
   function setFocus(key, opts) {
-    const el = els.get(key);
-    if (!el) return;
+    const pos = posOf(key), el = elOf(key);
+    if (!pos || !el) return;
     opts = opts || {};
+    const from = focusId && posOf(focusId), old = elOf(focusId);
     byPointer = !!opts.fromPointer;
     if (byPointer) homeStartUntil = 0;
-    measure();
-    const prev = focusId && els.get(focusId);
-    if (prev && prev !== el) prev.classList.remove('focused', 'pressed');
-    const from = focusId === key ? null : posOf(focusId);
+    if (old && old !== el) old.classList.remove('focused', 'pressed');
+    if (from && from.row.key !== pos.row.key) leaveRow(from.row);
     focusId = key;
     el.classList.add('focused');
-    const pos = posOf(key);
-    if (pos) {
-      layoutRow(pos, opts.instant);
-      scrollToRow(pos.r, opts.instant);
-      if (from) heading = from.r !== pos.r ? (pos.r > from.r ? 'down' : 'up') : (pos.c > from.c ? 'right' : 'left');
-    }
-    if (!opts.instant) meter();
-    if (opts.instant || !bbKey) showBillboard(key, false);
-    else scheduleBillboard(key);   // text and picture change together once the focus rests
+    const u = ui.get(pos.row.key);
+    if (u && byPointer) u.strip.point(pos.c);
+    else if (u) u.strip.go(pos.c, u.type === 'tiles' ? !!opts.instant : true);
+    scrollToRow(u, opts.instant);
+    showPanel(u ? '' : key);
+    if (!opts.instant) { busyUntil = performance.now() + MS; meter(); }
+    clearTimeout(nextTimer);
+    clearTimeout(restTimer);
+    restTimer = setTimeout(atRest, MS + 60);
   }
 
-  // where the focused card sits on screen once every movement has ended (for the plate of a starting app)
-  function restingRect(key) {
-    measure();
-    const pos = posOf(key), g = pos && geom[pos.r];
-    if (!pos || !pos.r || !g || !g.xs.length) return null;      // the top bar has no cards
-    const k = GROW[pos.row.type] || 1, w = g.ws[pos.c], x = g.xs[pos.c] - rowEls.get(pos.row.key).scrollX;
-    return { left: x - w * (k - 1) / 2, top: ROWS_TOP + g.y - scrollY - g.h * (k - 1) / 2, width: w * k, height: g.h * k };
+  function leaveRow(row) {
+    const u = ui.get(row.key);
+    if (!u) return;
+    if (u.type === 'small') u.strip.go(null); else u.strip.leave();     // the first row keeps its card open
   }
 
-  // The focused card grows; its neighbours move aside. With the keys a long row slides so that the focus stays left;
-  // under the pointer it only slides if the card is cut off.
-  function layoutRow(pos, instant) {
-    const re = pos.r > 0 ? rowEls.get(pos.row.key) : null;
-    const track = re ? re.track : null;
-    if (pushedRow && pushedRow !== track) {
-      for (const k of pushedRow.children) if (k.dataset.dx && k.dataset.dx !== '0') { k.style.setProperty('--dx', '0px'); k.dataset.dx = '0'; }
-    }
-    pushedRow = track;
-    if (!track) return;
-    const push = PUSH[pos.row.type] || 0;
-    [...track.children].forEach((k, i) => {
-      const dx = String(i < pos.c ? -push : i > pos.c ? push : 0);
-      if (k.dataset.dx !== dx) { k.style.setProperty('--dx', dx + 'px'); k.dataset.dx = dx; }
+  // The first screen shows the first row and the Smart Home. A category row slides up to the top when it gets the
+  // focus, until the last ones all fit on the screen; rows that would slide under the top bar fade out.
+  // Under the pointer the page stands still.
+  function scrollToRow(u, instant) {
+    const last = [...ui.values()].filter(x => x.type === 'small' && pageEnd - x.top <= VIEW_H - ROW_TOP).reduce((y, x) => Math.min(y, x.top), Infinity);
+    const y = byPointer ? page.to : !u || u.type !== 'small' ? 0 : Math.min(u.top, last) - ROW_TOP;
+    for (const x of ui.values()) x.section.classList.toggle('past', x.top - y < ROW_TOP - 20);
+    if (y !== page.to) { if (instant) page.jump(y); else page.go(y); }
+  }
+
+  // Everything has come to rest: get ready what the next key press may need.
+  function atRest() {
+    const pos = posOf(focusId);
+    rows.forEach((r, i) => {
+      const u = ui.get(r.key), near = !!pos && Math.abs(i + 1 - pos.r) <= 1;
+      if (u && u.type === 'small' && u.armed !== near) { u.armed = near; u.strip.arm(near); }
     });
-    const g = geom[pos.r];
-    if (g) {
-      const left = g.xs[pos.c], right = left + g.ws[pos.c];
-      let x = left - SIDE;
-      if (byPointer && left - re.scrollX > 24) x = Math.max(re.scrollX, right - re.scrollX > VIEW_W - 24 ? right - VIEW_W + SIDE : 0);
-      slideRow(re, Math.max(0, Math.min(g.maxScroll, x)), instant);
-    }
-  }
-
-  function slideRow(re, x, instant) {
-    if (x === re.scrollX && !instant) return;
-    re.scrollX = x;
-    if (instant) re.track.style.transition = 'none';
-    re.track.style.transform = x ? 'translate3d(' + (-x) + 'px,0,0)' : '';
-    if (instant) { void re.track.offsetWidth; re.track.style.transition = ''; }
+    paintCards();
+    startRound();
   }
 
   // Home and Back: to the first card, every row starts at its beginning again
   function goToStart() {
     const first = firstId();
     if (!first) return;
-    for (const re of rowEls.values()) slideRow(re, 0);
     setFocus(first);
+    for (const u of ui.values()) if (u.strip.home) u.strip.home();
   }
 
-  // The focused row sits right under the billboard; rows above slide away beneath it. Under the pointer the page
-  // stays still as long as the row is on screen.
-  function scrollToRow(r, instant) {
-    const g = geom[r], first = geom[1];
-    const seen = !r || (g && first && g.top - scrollY >= first.top - 1 && ROWS_TOP + g.y + g.h - scrollY < 1070);
-    if (!byPointer || !seen) topRow = Math.max(1, r);
-    // rows that slide up under the billboard fade out on the way; the row with the focus is the bright one
-    rows.forEach((row, i) => {
-      const re = rowEls.get(row.key);
-      if (!re) return;
-      re.section.classList.toggle('active', i === (r || topRow) - 1);   // top bar focused: the row below it stays lit
-      re.section.classList.toggle('past', i < topRow - 1);
-    });
-    const y = topRow > 1 && geom[topRow] && first ? geom[topRow].top - first.top : 0;
-    if (y === scrollY && !instant) return;
-    scrollY = y;
-    if (instant) scrollerEl.style.transition = 'none';
-    scrollerEl.style.transform = y ? 'translate3d(0,' + (-y) + 'px,0)' : '';
-    if (instant) { void scrollerEl.offsetHeight; scrollerEl.style.transition = ''; }
+  function bump(key, dir) {
+    const pos = posOf(key), u = pos && ui.get(pos.row.key);
+    if (u) u.strip.bump(dir); else if (elOf(key)) nudge(elOf(key), dir);
   }
 
-  function bump(el, dir) {
-    const cls = 'bump-' + dir[0];
-    el.classList.remove('bump-l', 'bump-r', 'bump-u', 'bump-d');
-    void el.offsetWidth;
-    el.classList.add(cls);
-    setTimeout(() => el.classList.remove(cls), 280);
+  // left part of a card as it appears on screen: what is below or above that is next
+  function xOf(row, c) {
+    const u = ui.get(row.key);
+    if (u) return u.strip.at(c).x + (u.type === 'big' ? BIG.w : u.type === 'small' ? SMALL.w : TILES.w) / 2;
+    const b = BAR[c][1].getBoundingClientRect();
+    return b.left + b.width / 2;
   }
 
   function move(dir) {
     homeStartUntil = 0;
-    measure();
     const pos = posOf(focusId);
     if (!pos) { setFocus(firstId()); return; }
     const nr = navRows();
     let target = null;
-    if (dir === 'left' || dir === 'right') {
-      target = pos.row.keys[pos.c + (dir === 'left' ? -1 : 1)] || null;
-    } else {
+    if (dir === 'left' || dir === 'right') target = pos.row.keys[pos.c + (dir === 'left' ? -1 : 1)] || null;
+    else {
       let r = pos.r + (dir === 'up' ? -1 : 1);
       while (r >= 0 && r < nr.length && !nr[r].keys.length) r += dir === 'up' ? -1 : 1;
-      if (r >= 0 && r < nr.length && pos.row.type === 'pills') {
-        target = nr[r].keys[0];   // down from the top bar always starts at the first card, left
-      } else if (r >= 0 && r < nr.length) {
-        const x = visualX(pos.r, pos.c);
-        let best = 0, bd = Infinity;
-        nr[r].keys.forEach((k, c) => { const d = Math.abs(visualX(r, c) - x); if (d < bd) { bd = d; best = c; } });
-        target = nr[r].keys[best];
+      const row = nr[r], u = row && ui.get(row.key);
+      if (row && !pos.r) target = row.keys[0];                              // down from the top bar always starts at the first card, left
+      else if (u && u.type === 'big') target = row.keys[u.strip.open || 0];     // back to the card that is still open
+      else if (row) {
+        const x = xOf(pos.row, pos.c);
+        let bd = Infinity;
+        row.keys.forEach((k, c) => { const d = Math.abs(xOf(row, c) - x); if (d < bd) { bd = d; target = k; } });
       }
     }
-    if (target) setFocus(target);
-    else if (els.get(focusId)) bump(els.get(focusId), dir);
+    if (target) setFocus(target); else bump(focusId, dir);
   }
 
   /* ------------------------------------------------------------------ */
-  /* Billboard: describes the focused card in big type                   */
+  /* Pictures on the cards                                                */
   /* ------------------------------------------------------------------ */
-  let bbKey = null, bbTimer = 0, prepTimer = 0, bbSeq = 0;
+  // One at a time, and only shown while nothing moves. Where the pixels of the TV are: its graphics plane has
+  // 1920x1080, so more than one pixel per px would only cost time.
+  const PX = IS_TV ? 1 : Math.min(2, window.devicePixelRatio || 1);
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+  let painting = null;
 
-  function scheduleBillboard(key) {
-    clearTimeout(bbTimer);
-    clearTimeout(prepTimer);
-    stage.hurry();                       // a picture that is still fading in must not run along with the cards
-    if (key === bbKey && !billboardEl.classList.contains('out')) return;
-    bbSeq++;                             // a change that was under way is outdated
-    prepTimer = setTimeout(() => {       // decode the next picture while the cards come to rest; a held key (every ~110 ms) decodes nothing
-      const info = focusId === key && billboardInfo(key);
-      if (info) stage.prepare(info.scene.scene);
-    }, 140);
-    bbTimer = setTimeout(() => showBillboard(key, true), BB_REST_MS);
+  // the cards that should show another picture than they do, the most visible first
+  function nextWish() {
+    let best = null;
+    for (const r of rows) {
+      const u = ui.get(r.key);
+      if (!u || u.type === 'tiles' || (u.type === 'small' && !u.armed)) continue;
+      const big = u.type === 'big', middle = u.strip.open == null ? 0 : u.strip.open;
+      u.strip.cards.forEach((card, k) => {
+        const it = items.get(itemIdOf(card.key)), want = it && pictureFor(it, card, big);
+        if (want === undefined || !it) return;
+        if ((want ? want.key : '') === card.shown) { writeText(card, textFor(it, big), false); return; }
+        const far = (big ? 0 : 100) + Math.abs(k - middle);
+        if (!best || far < best.far) best = { far, card, want, it, u, big };
+      });
+    }
+    return best;
   }
 
+  async function make(want) {
+    const get = url => (url ? pictures.load(url) : null);
+    const [still, cover, logo, icon] = await Promise.all([get(want.still), get(want.cover), get(want.logo), get(want.icon && want.icon.url)]);
+    const main = still || cover;
+    const bitmap = main && await pictures.paint({ W: want.W, H: want.H, px: PX, radius: want.radius, title: want.title, artist: want.artist,
+      still, cover, focus: want.focus, logo, icon: icon ? { image: icon, color: want.icon.color, fit: want.icon.fit } : null });
+    if (!bitmap) broken.set(want.still || want.cover, Date.now());        // the next title moves up
+    return bitmap;
+  }
+
+  async function paintAll() {
+    for (let job = nextWish(); job; job = nextWish()) {
+      const { card, want, it, u, big } = job;
+      const bitmap = want ? await make(want) : null;
+      if (want && !bitmap) continue;
+      while (performance.now() < busyUntil) await sleep(40);              // never while something moves
+      const now = u.strip.card(card.key) === card && pictureFor(it, card, big);
+      if (now === false || (now ? now.key : '') !== (want ? want.key : '')) { if (bitmap) bitmap.close(); continue; }      // changed meanwhile
+      const seen = card.el.classList.contains('open') && !document.hidden;
+      if (bitmap) u.strip.paint(card, bitmap, seen); else u.strip.bare(card);
+      card.shown = want ? want.key : '';
+      // where pictures.js has put the icon of the app, and on which side of it there is nothing but background
+      card.badge = !want || !want.icon ? null : want.cover ? { x: 34, y: 34, size: 52, free: 1 } : { x: want.W - 92, y: want.H - 92, size: 58, free: -1 };
+      writeText(card, textFor(it, big), seen);                             // text and picture change in the same moment
+      await sleep(30);
+    }
+  }
+  function paintCards() {
+    if (!painting) painting = paintAll().catch(e => console.error('pictures', e)).then(() => { painting = null; });
+    return painting;
+  }
+
+  // While the focus rests on the first row, the open card goes once through what else is on in that app.
+  let nextTimer = 0, roundKey = '', roundLeft = 0;
+  function startRound() {
+    clearTimeout(nextTimer);
+    const u = ui.get('favs'), list = u && u.strip.pointed == null && focusId && focusId.startsWith('favs|') ? titlesOf(itemIdOf(focusId)) : [];
+    if (roundKey !== focusId) { roundKey = focusId; roundLeft = list.length - 1; }
+    if (list.length < 2 || roundLeft <= 0 || (itemIdOf(focusId) === SPOTIFY && nowPlaying())) return;
+    nextTimer = setTimeout(() => {
+      if (document.hidden || mode !== 'home' || geminiModalOpen || document.body.classList.contains('idle')) { startRound(); return; }
+      const id = itemIdOf(focusId);
+      turn.set(id, (turn.get(id) || 0) + 1);
+      roundLeft--;
+      paintCards().then(startRound);
+    }, NEXT_MS);
+  }
+
+  // Coming home again: the closed cards have something else to show the next time they are opened.
+  let turnedAt = Date.now();
+  function turnTitles() {
+    if (Date.now() - turnedAt < 60000) return;
+    turnedAt = Date.now();
+    const u = ui.get('favs'), open = u && u.strip.open != null ? itemIdOf(u.strip.cards[u.strip.open].key) : '';
+    for (const id of Object.keys(TITLE_APPS)) if (id !== open) turn.set(id, (turn.get(id) || 0) + 1);
+    if (open && titlesOf(open).length) turn.set('photos', (turn.get('photos') || 0) + 1);
+    roundKey = '';
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* The small panel below the top bar: forecast, sound output           */
+  /* ------------------------------------------------------------------ */
   const deg = v => String(Math.round(v)).replace('-', '−') + '°';
   const WEEKDAY = ['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'];
   const num = v => typeof v === 'number' && isFinite(v);
   const at = (arr, i) => (Array.isArray(arr) && num(arr[i]) ? arr[i] : null);
+  const panelEl = $('panel');
 
-  // weather lines for the billboard (any field may be missing: open-meteo answers vary, the backend may send {error})
-  function weatherInfo() {
-    const w = lastWeather, cur = w && w.current, d = (w && w.daily) || {};
-    const info = { kicker: placeName() ? 'Wetter · ' + placeName() : 'Wetter', title: 'Wetter', desc: weatherFailed ? 'Wetterdaten gerade nicht verfügbar' : 'Wetterdaten werden geladen …',
-      iconHtml: wx(weatherIcon()), scene: weatherScene() };
-    if (!cur || !num(cur.temperature_2m)) return info;
-    const [, desc] = WMO_MAP[cur.weather_code] || ['', 'Bewölkt'];
-    info.title = deg(cur.temperature_2m);
-    const lo = at(d.temperature_2m_min, 0), hi = at(d.temperature_2m_max, 0), rain = at(d.precipitation_probability_max, 0);
-    const parts = [];
-    if (num(cur.apparent_temperature) && Math.abs(cur.apparent_temperature - cur.temperature_2m) >= 2) parts.push('gefühlt ' + deg(cur.apparent_temperature));
-    if (rain != null) parts.push(Math.round(rain) + ' % Regenrisiko');
-    if (!parts.length && lo != null && hi != null) parts.push('heute ' + deg(lo) + ' bis ' + deg(hi));
-    info.side = [desc, weatherFailed ? 'Stand von vorhin' : parts.join(' · ')];
-    info.sideWarn = weatherFailed;
-    info.desc = '';
-    const days = Array.isArray(d.time) ? d.time : [];
-    info.days = [];
+  // any field may be missing: open-meteo answers vary, the backend may send {error}
+  function forecastDays() {
+    const d = (lastWeather && lastWeather.daily) || {}, days = Array.isArray(d.time) ? d.time : [], out = [];
     for (let i = 0; i <= 5; i++) {
-      const dl = at(d.temperature_2m_min, i), dh = at(d.temperature_2m_max, i);
-      if (dl == null || dh == null) break;
-      const date = days[i] ? new Date(days[i] + 'T12:00:00') : new Date(Date.now() + i * 86400000);
-      info.days.push({ name: i === 0 ? 'Heute' : (WEEKDAY[date.getDay()] || ''), icon: (WMO_MAP[at(d.weather_code, i)] || ['cloud'])[0], lo: deg(dl), hi: deg(dh) });
+      const lo = at(d.temperature_2m_min, i), hi = at(d.temperature_2m_max, i);
+      if (lo == null || hi == null) break;
+      const date = days[i] ? new Date(days[i] + 'T12:00:00') : new Date(Date.now() + i * 86400000), rain = at(d.precipitation_probability_max, i);
+      out.push({ name: i === 0 ? 'Heute' : WEEKDAY[date.getDay()] || '', icon: (WMO_MAP[at(d.weather_code, i)] || ['cloud'])[0], lo: deg(lo), hi: deg(hi),
+        rain: rain != null && rain >= 30 ? Math.round(rain) + ' %' : '' });
     }
-    return info;
+    return out;
   }
 
-  function billboardInfo(key) {
-    const OK = 'OK', HOLD = { text: 'OK', hold: true };
-    const okLong = (ok, long) => [[OK, ok]].concat(long ? [[HOLD, long]] : []);
-    if (key === 'hero:weather') {
-      return Object.assign(weatherInfo(), { keys: okLong('WetterOnline öffnen') });
-    }
-    if (key === 'hero:gemini') {
-      return { kicker: 'KI-Assistent', title: 'Gemini', desc: 'Filmtipps, Wetter, Wissen – und TV und Licht per Sprache steuern',
-        keys: [[OK, 'Öffnen'], [{ icon: 'mic' }, 'Mikro-Taste']], iconHtml: GEMINI_ICON, scene: SPARK };
-    }
-    if (key === 'hero:audio') {
-      return { kicker: 'Audioausgabe', title: $('audio-title').textContent, desc: $('audio-sub').textContent,
-        keys: okLong('Ton-Einstellungen'), icon: $('audio-icon').dataset.icon || 'speaker', scene: inColors('pulse', [56, 189, 248], [70, 110, 255]) };
-    }
-    const t = tiles.get(key);
-    if (t) {
-      const lamp = t.on ? lampOf(t) : '';
-      if (t.kind === 'display') {
-        return { kicker: 'Musik-Modus', title: 'Display aus', desc: 'Nur das OLED-Panel geht aus, der Ton läuft weiter',
-          keys: okLong('Ausschalten'), icon: 'moon', scene: NIGHT_OUT };
-      }
-      if (t.kind === 'spotify') return ambientBillboard(t);
-      if (t.kind === 'room') {
-        const meta = t.devs.slice(0, 5).map(d => ({ dot: d.online === false ? 'off' : d.state === 'on' ? (d.color || lampOf({ kind: 'dev', dev: d })) : '',
-          text: d.name + (d.online === false ? ' · nicht erreichbar' : '') }));
-        if (t.devs.length > 5) meta.push({ text: '+' + (t.devs.length - 5) });
-        return { kicker: 'Raum · ' + plural(t.devs.length, 'Gerät', 'Geräte'), title: t.title, desc: t.state, meta,
-          keys: t.offline ? okLong('Erneut prüfen', 'Einzelne Geräte') : okLong(t.on ? 'Alle ausschalten' : 'Alle einschalten', 'Einzelne Geräte'),
-          icon: 'room', lamp, scene: roomScene(t.devs) };
-      }
-      const d = t.dev, light = d.type === 'light', caps = d.capabilities || [];
-      const tune = caps.includes('color') || caps.includes('white') ? 'Farbe & Helligkeit' : 'Helligkeit';
-      const meta = [];
-      let desc = t.state;
-      if (t.offline) { desc = 'Nicht erreichbar'; meta.push({ warn: true, text: 'Strom und WLAN prüfen' }); }
-      else if (t.state === '…' || t.state === '–') desc = t.state === '–' ? 'Zustand unbekannt' : 'Zustand wird geladen …';
-      else if (d.state === 'on') {
-        desc = 'Eingeschaltet';
-        if (light && num(d.brightness)) meta.push({ level: d.brightness / 100, text: Math.round(d.brightness) + ' %' });
-        const tone = light ? toneName(d) : '';
-        if (tone) meta.push({ swatch: d.color, text: tone });
-      } else desc = 'Ausgeschaltet';
-      return { kicker: d.room + ' · ' + (light ? 'Licht' : 'Steckdose'), title: t.title, desc, meta,
-        keys: okLong(t.offline ? 'Erneut prüfen' : (t.state === '…' || t.state === '–') ? 'Ein/Aus' : d.state === 'on' ? 'Ausschalten' : 'Einschalten', light ? tune : 'Optionen'),
-        icon: t.icon, lamp, scene: lampScene(d) };
-    }
-    const it = items.get(itemIdOf(key));
-    if (!it) return null;
-    const el = els.get(key);
-    const song = it.id === SPOTIFY ? nowPlaying() : null;
-    if (song) {
-      return { kicker: 'Läuft gerade · Spotify', title: song.name, desc: song.artist, cover: song.cover, keys: okLong('Öffnen', 'Optionen'),
-        scene: songScene(song), img: it.icon, look: looks.get(el) };
-    }
-    const t0 = lastUse(it.id);
-    const pinned = prefs.favorites.includes(it.id);
-    const pos = posOf(key);
-    let kicker = it.kind === 'input' ? 'Eingang' : pos && pos.row.key !== 'favs' ? pos.row.title : 'App';
-    if (it.id === recentId && t0) kicker = 'Zuletzt geöffnet · ' + ago(t0);
-    else if (pinned) kicker = 'Angeheftet' + (t0 ? ' · zuletzt ' + ago(t0) : '');
-    else if (t0) kicker = kicker + ' · zuletzt ' + ago(t0);
-    const port = it.id.replace(/\D/g, '');
-    let desc = APP_DESC[it.id] || '';
-    const meta = [];
-    if (it.kind === 'input' && !it.noDot) {
-      desc = desc || (it.unknown ? 'Eingang' : it.connected ? 'Gerät verbunden' : 'Kein Gerät verbunden');
-      meta.push({ dot: it.connected ? '#34c759' : '', text: port ? 'HDMI ' + port : 'Eingang' });
-    }
-    if (it.kind === 'app' && it.fullTitle && it.fullTitle !== it.title && !APP_DESC[it.id]) desc = it.fullTitle;
-    const info = { kicker, title: it.title, desc, meta, keys: okLong(it.kind === 'input' ? 'Umschalten' : 'Öffnen', 'Optionen'), scene: itemScene(it, el) };
-    if (it.kind === 'app' && it.icon && el && looks.has(el)) { info.img = it.icon; info.look = looks.get(el); }
-    else if (it.id === WETTER_APP) info.iconHtml = wx(weatherIcon());
-    else if (it.glyph) info.icon = it.glyph;
-    return info;
-  }
-
-  /* small picture in front of the kicker: the app's icon, a lamp in its colour, or a line icon */
-  function fillKicker(info) {
-    const ic = $('bb-icon');
-    const key = info.img || info.iconHtml || (info.icon || '') + (info.lamp || '');
-    ic.className = info.img ? 'app ' + info.look.mode : info.iconHtml ? 'plain' : info.icon ? 'line' + (info.lamp ? ' lit' : '') : 'none';
-    if (ic.dataset.k !== key) {
-      ic.dataset.k = key;
-      ic.innerHTML = info.img ? '' : info.iconHtml || (info.icon ? svg(info.icon) : '');
-      if (info.img) {
-        const img = document.createElement('img');
-        img.alt = '';
-        img.src = info.img;
-        ic.appendChild(img);
-      }
-    }
-    const lamp = info.lamp && parseColor(info.lamp);
-    ic.style.setProperty('--c', info.img ? rgb(info.look.color) : (info.lamp || ''));
-    ic.style.setProperty('--art', info.img && info.look.art ? info.look.art + '%' : '');
-    ic.style.setProperty('--ink', lamp ? inkOn(lamp) : '');
-    $('bb-kicker-text').textContent = info.kicker || '';
-  }
-
-  /* title: as big as it fits into one line (112 px down to 60 px) */
-  const TITLE_MAX = 112, TITLE_MIN = 60, TITLE_W = 1060;
-  const titleSizes = new Map();
-  function fillTitle(info) {
-    const el = $('bb-title');
-    const text = h('span', '', info.title || '');
-    el.textContent = '';
-    el.appendChild(text);
-    if (info.side) {                     // weather: two lines next to the big number
-      const side = h('span', 'bb-side');
-      side.appendChild(h('b', '', info.side[0]));
-      side.appendChild(h('i', info.sideWarn ? 'warn' : '', info.side[1]));
-      el.appendChild(side);
-    }
-    el.classList.toggle('with-side', !!info.side);
-    let fs = info.side ? TITLE_MAX : titleSizes.get(info.title);
-    if (!fs) {
-      el.style.setProperty('--fs', TITLE_MAX + 'px');
-      fs = Math.max(TITLE_MIN, Math.min(TITLE_MAX, Math.floor(TITLE_MAX * TITLE_W / Math.max(1, text.scrollWidth))));
-      if (titleSizes.size > 200) titleSizes.clear();
-      titleSizes.set(info.title, fs);
-    }
-    el.style.setProperty('--fs', fs + 'px');
-  }
-
-  function fillCover(info) {
-    const img = $('bb-cover').firstElementChild;
-    if (info.cover && img.getAttribute('src') !== info.cover) {
-      img.onerror = () => billboardEl.classList.remove('cover');     // offline or gone: the text and the picture are enough
-      const read = covers.get(info.cover);
-      img.crossOrigin = read && read.ok ? 'anonymous' : null;        // the same request as in readCover: it is there at once
-      img.src = info.cover;
-    }
-    billboardEl.classList.toggle('cover', !!info.cover);
-  }
-
-  function fillBillboard(info) {
-    fillKicker(info);
-    fillTitle(info);
-    fillCover(info);
-    $('bb-desc').textContent = info.desc || '';
-    const meta = $('bb-meta');
-    meta.textContent = '';
-    for (const m of info.meta || []) {
-      const c = h('span', 'bb-chip' + (m.warn ? ' warn' : ''));
-      if (m.icon) c.insertAdjacentHTML('beforeend', '<span class="bb-chip-ico">' + svg(m.icon) + '</span>');
-      if (m.dot !== undefined) {
-        const dot = h('i', 'bb-dot' + (m.dot === 'off' ? ' bad' : m.dot ? ' on' : ''));
-        if (m.dot && m.dot !== 'off') dot.style.setProperty('--dc', m.dot);
-        c.appendChild(dot);
-      }
-      if (m.swatch) { const sw = h('i', 'bb-swatch'); sw.style.setProperty('--dc', m.swatch); c.appendChild(sw); }
-      if (m.level != null) {
-        const bar = h('i', 'bb-level');
-        const fill = h('b', '');
-        fill.style.setProperty('--p', Math.max(0.04, Math.min(1, m.level)).toFixed(3));
-        bar.appendChild(fill);
-        c.appendChild(bar);
-      }
-      c.appendChild(document.createTextNode(m.text || ''));
-      meta.appendChild(c);
-    }
-    const days = $('bb-days');
-    days.textContent = '';
-    for (const x of info.days || []) {
-      const c = h('span', 'bb-day');
-      c.appendChild(h('span', 'bb-day-name', x.name));
-      c.insertAdjacentHTML('beforeend', '<span class="bb-day-ico">' + wx(x.icon) + '</span>');
-      const t = h('span', 'bb-day-t', x.hi);
-      t.appendChild(h('span', '', x.lo));
-      c.appendChild(t);
+  function fillPanel(key) {
+    panelEl.textContent = '';
+    const line = (a, b) => { const l = h('div', 'p-line'); l.appendChild(h('b', '', a)); l.appendChild(h('span', '', b)); panelEl.appendChild(l); };
+    if (key === 'bar:audio') { line($('audio').dataset.name || 'Ton', $('audio').dataset.sub || ''); return; }
+    const cur = lastWeather && lastWeather.current;
+    if (!cur || !num(cur.temperature_2m)) { line('Wetter', weatherFailed ? 'gerade nicht verfügbar' : 'wird geladen'); return; }
+    const felt = num(cur.apparent_temperature) ? 'gefühlt ' + deg(cur.apparent_temperature) : '';
+    line(placeName() || 'Wetter', [(WMO_MAP[cur.weather_code] || ['', 'Bewölkt'])[1], felt, weatherFailed ? 'Stand von vorhin' : ''].filter(Boolean).join(' · '));
+    const days = h('div', 'p-days');
+    for (const x of forecastDays()) {
+      const c = h('div', 'p-day');
+      c.appendChild(h('span', 'p-name', x.name));
+      c.insertAdjacentHTML('beforeend', '<span class="p-icon">' + svg(x.icon) + '</span>');
+      c.appendChild(h('b', '', x.hi));
+      c.appendChild(h('span', 'p-low', x.lo));
+      c.appendChild(h('span', 'p-rain', x.rain));
       days.appendChild(c);
     }
-    const keys = $('bb-keys');
-    keys.textContent = '';
-    for (const [k, label] of info.keys || []) {
-      const s = h('span', 'bb-key');
-      const cap = h('b', typeof k === 'object' && k.hold ? 'hold' : '');
-      if (typeof k === 'object' && k.icon) { cap.className = 'icon'; cap.innerHTML = svg(k.icon); }
-      else cap.textContent = typeof k === 'object' ? k.text : k;
-      s.appendChild(cap);
-      s.appendChild(document.createTextNode(label));
-      keys.appendChild(s);
-    }
+    panelEl.appendChild(days);
   }
 
-  // The picture follows the billboard. inPlace: repaint without a cross-fade (a slider is being moved).
-  // hold: a promise; the picture is made ready but not shown before it resolves.
-  function setStage(spec, inPlace, hold) {
-    if (geminiModalOpen) return Promise.resolve(hold);       // Gemini has its own picture
-    return stage.show(spec || PLAIN, !inPlace, hold);
+  let panelKey = '';
+  function showPanel(key) {
+    const wanted = key === 'bar:weather' || key === 'bar:audio' ? key : '';
+    if (wanted && wanted !== panelKey) fillPanel(wanted);
+    panelKey = wanted;
+    panelEl.classList.toggle('on', !!wanted);
   }
-
-  // Slider in a menu: the lamp on the picture follows the value at once, the real lamp a moment later (sendLatest).
-  let liveTimer = 0, liveSpec = null;
-  function liveStage(spec) {
-    liveSpec = spec;
-    if (liveTimer) return;
-    const paint = () => {
-      liveTimer = 0;
-      if (!liveSpec) return;
-      const next = liveSpec;
-      liveSpec = null;
-      setStage(next, true);
-      liveTimer = setTimeout(paint, 90);
-    };
-    paint();
-  }
-  const liveLamp = (d, change) => liveStage(lampScene(Object.assign({}, d, { state: 'on', online: true }, change)));
-
-  // the same thing with fresh data; does nothing while the focus is already on its way to something else
-  function refreshBillboard() { if (bbKey && bbKey === focusId) showBillboard(bbKey, false); }
-
-  const SLIDE = { right: ['-26px', 0, '40px', 0], left: ['26px', 0, '-40px', 0], down: [0, '-14px', 0, '22px'], up: [0, '14px', 0, '-22px'] };
-  function showBillboard(key, animate) {
-    const info = billboardInfo(key);
-    if (!info) return;
-    clearTimeout(bbTimer);
-    bbKey = key;
-    const n = ++bbSeq;
-    if (!animate) {
-      billboardEl.classList.remove('out', 'in');
-      fillBillboard(info);
-      if (!liveTimer) setStage(info.scene);        // a slider is painting the lamp right now: it knows better
-      return;
-    }
-    // the old text leaves, picture and text change in the same moment, the new text comes in from where the focus went
-    const [ox, oy, ix, iy] = SLIDE[heading];
-    for (const [k, v] of [['--ox', ox], ['--oy', oy], ['--ix', ix], ['--iy', iy]]) billboardEl.style.setProperty(k, v);
-    billboardEl.classList.add('out');
-    const after = ms => new Promise(resolve => setTimeout(resolve, ms));
-    // a slow picture must not hold back the text for long
-    Promise.race([setStage(info.scene, false, after(110)), after(370)]).then(() => {
-      if (n !== bbSeq) return;
-      fillBillboard(billboardInfo(key) || info);
-      billboardEl.classList.add('in');
-      billboardEl.classList.remove('out');
-      void billboardEl.offsetWidth;
-      billboardEl.classList.remove('in');
-    });
-  }
+  const refreshPanel = () => { if (panelKey) fillPanel(panelKey); };
 
   /* ------------------------------------------------------------------ */
-  /* Launching: the card grows into the whole screen and stays until the */
-  /* app takes over; on the way back it shrinks into its card.           */
+  /* Launching: the card grows to the whole screen and turns black on    */
+  /* the way, the app's icon goes to the middle and stays there until    */
+  /* the app takes over; on the way back it all shrinks into the card.   */
   /* ------------------------------------------------------------------ */
-  // Two small layers that are scaled up (a full screen layer at 2x would need 33 MB while the app is loading).
-  const launchEl = $('launch'), launchPlate = $('launch-plate'), launchArt = $('launch-art');
-  const PLATE_W = 480, PLATE_H = 270, ART = 320;   // their sizes, see style.css
-  const OVER = 1.06;                               // a little larger than the screen: the round corners stay outside
-  let leaveTimer = 0, plateTimer = 0, plateUp = false, plateAnims = [], plateId = '';
+  // One layer in the size of the big card and the icon, both only scaled (a full screen layer would cost the app's memory).
+  const launchEl = $('launch'), launchPic = $('launch-pic'), launchDark = $('launch-dark'), launchArt = $('launch-art');
+  const ART = 200;                                 // size of the icon in the middle, see style.css
+  const OVER = 1.05;                               // a little larger than the screen: the round corners stay outside
+  let leaveTimer = 0, plateTimer = 0, plateUp = false, plateAnims = [];
   const at2d = (x, y, sx, sy) => 'translate(' + x.toFixed(1) + 'px,' + y.toFixed(1) + 'px) scale(' + sx.toFixed(4) + ',' + (sy == null ? sx : sy).toFixed(4) + ')';
-  const plateAt = r => at2d(r.left, r.top, r.width / PLATE_W, r.height / PLATE_H);
-  const FULL = at2d(-VIEW_W * (OVER - 1) / 2, -1080 * (OVER - 1) / 2, VIEW_W * OVER / PLATE_W, 1080 * OVER / PLATE_H);
+  const plateAt = r => at2d(r.left, r.top, r.width / BIG.W, r.height / BIG.h);
+  const FULL = at2d(-VIEW_W * (OVER - 1) / 2, -VIEW_H * (OVER - 1) / 2, VIEW_W * OVER / BIG.W, VIEW_H * OVER / BIG.h);
   const artAt = (cx, cy, size) => at2d(cx - size / 2, cy - size / 2, size / ART);
+  const ART_REST = artAt(VIEW_W / 2, VIEW_H / 2, ART);
 
   function stopPlate() {
     clearTimeout(plateTimer);
-    for (const a of plateAnims) { a.onfinish = null; a.cancel(); }
+    for (const a of plateAnims) a.cancel();
     plateAnims = [];
     plateUp = false;
     launchEl.classList.remove('on');
     launchArt.classList.remove('on');
   }
 
-  // height of the artwork on a card, as a share of the card's height (0: no app icon)
-  const artShare = look => (look ? (look.mode === 'badge' ? 0.62 : (look.art || 72) / 100) : 0);
-
-  // The plate starts as a copy of card `el` and turns into a dark stage with a glow in the app's colour. So a white
-  // card never lights up the whole screen, and every app gets the same calm splash until it draws its own.
-  function dressPlate(el, iconHtml) {
-    const look = el && looks.get(el), it = el && items.get(itemIdOf(el.dataset.key));
-    const img = launchArt.querySelector('img'), icon = launchArt.querySelector('span');
-    const scene = it ? itemScene(it, el) : weatherScene(), glow = scene.colors ? scene.colors[0] : [104, 130, 178];
-    plateId = it ? it.id : '';
-    launchPlate.style.backgroundImage = el ? getComputedStyle(el.querySelector('.plate')).backgroundImage : 'none';
-    launchEl.style.backgroundImage = 'radial-gradient(58% 78% at 50% 50%, ' + [[0.5, 0], [0.3, 34], [0.13, 68], [0.05, 100]].map(([k, at]) => rgb(dimmed(glow, k)) + ' ' + at + '%').join(', ') + ')';
-    launchArt.className = look ? look.mode : 'icon';
-    if (look && it && it.icon) { img.src = it.icon; icon.innerHTML = ''; } else { img.removeAttribute('src'); icon.innerHTML = iconHtml || (it && it.glyph ? svg(it.glyph) : ''); }
-    return artShare(look);
+  // put the card's picture, colour and icon on the plate
+  function dressPlate(card, it, face) {
+    const ctx = launchPic.getContext('2d'), open = card && card.el.classList.contains('open'), shown = open && card.pic.lastElementChild;
+    ctx.clearRect(0, 0, launchPic.width, launchPic.height);
+    if (shown) {
+      ctx.drawImage(shown, 0, 0, launchPic.width, launchPic.height);
+      const b = card.badge, k = shown.width / BIG.W, s = b && b.size + 4;      // the icon leaves the picture: what is beside it fills its place
+      if (b) ctx.drawImage(shown, (b.x - 2 + b.free * s) * k, (b.y - 2) * k, s * k, s * k, b.x - 2, b.y - 2, s, s);
+    }
+    launchEl.style.background = shown ? '#000' : card ? getComputedStyle(open ? card.pic : card.face).background : '#000';
+    const look = card && card.look, img = look && it && it.icon;
+    launchArt.className = img ? 'tile' : 'type';
+    launchArt.style.background = img ? 'center / ' + Math.round(badgeFit(look) * 100) + '% no-repeat url("' + it.icon + '") ' + ownColor(look) : 'none';
+    launchArt.innerHTML = img ? '' : face || '';
+    if (!img && !face && it) launchArt.appendChild(h('b', '', it.title));
   }
 
-  function growPlate(el, iconHtml) {
+  // Where the icon stands on the card: in the corner of a picture, in the middle of a plain card. A picture without an
+  // icon (an input, or a small card): null, the icon only appears.
+  function artFrom(card, r) {
+    const b = card.badge;
+    if (!card.shown || !card.el.classList.contains('open')) return artAt(r.left + r.width / 2, r.top + r.height / 2, Math.min(r.width, r.height) * 0.42);
+    return b ? artAt(r.left + b.x + b.size / 2, r.top + b.y + b.size / 2, b.size) : null;
+  }
+
+  function growPlate(key, it, face) {
     stopPlate();
-    const r = el && (restingRect(el.dataset.key) || el.getBoundingClientRect());
-    const share = dressPlate(el, iconHtml);
+    const card = key && cardOf(key), r = key && rectOf(key);
+    dressPlate(card, it, face);
     launchEl.classList.add('on');
     launchArt.classList.add('on');
     plateUp = true;
-    const opts = { duration: 480, easing: 'cubic-bezier(.3, .7, .12, 1)', fill: 'both' };
-    const rest = artAt(VIEW_W / 2, 540, ART);
-    if (!r) {                          // started from the top bar or a menu: a plain fade
-      plateAnims = [launchEl.animate([{ transform: FULL, opacity: 0 }, { transform: FULL, opacity: 1 }], Object.assign({}, opts, { duration: 260 })),
-        launchArt.animate([{ transform: artAt(VIEW_W / 2, 540, ART * 0.8), opacity: 0 }, { transform: rest, opacity: 1 }], opts)];
+    const opts = { duration: 520, easing: 'cubic-bezier(.3, .7, .12, 1)', fill: 'both' };
+    if (!r) {                                      // started from the top bar or a menu: a plain fade
+      plateAnims = [launchEl.animate([{ transform: FULL, opacity: 0 }, { transform: FULL, opacity: 1 }], { duration: 260, easing: 'ease', fill: 'both' }),
+        launchDark.animate([{ opacity: 1 }, { opacity: 1 }], { duration: 1, fill: 'both' }),
+        launchArt.animate([{ transform: artAt(VIEW_W / 2, VIEW_H / 2, ART * 0.8), opacity: 0 }, { transform: ART_REST, opacity: 1 }], opts)];
       return;
     }
-    const from = share ? artAt(r.left + r.width / 2, r.top + r.height / 2, r.height * share) : artAt(r.left + r.width * 0.2, r.top + r.height / 2, 90);
+    const from = artFrom(card, r), plain = !card.shown || !card.el.classList.contains('open');
     plateAnims = [launchEl.animate([{ transform: plateAt(r) }, { transform: FULL }], opts),
-      launchPlate.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 280, easing: 'ease-out', fill: 'both' }),
-      launchArt.animate([{ transform: from }, { transform: rest }], opts)];
+      // a picture stays a moment; a plain colour (often white) must not flash through the dark room
+      launchDark.animate([{ opacity: 0 }, { opacity: 1 }], plain ? { duration: 220, easing: 'ease-out', fill: 'both' } : { duration: 420, delay: 60, easing: 'ease-in-out', fill: 'both' }),
+      from ? launchArt.animate([{ transform: from }, { transform: ART_REST }], opts)
+        : launchArt.animate([{ transform: ART_REST, opacity: 0 }, { transform: ART_REST, opacity: 1 }], { duration: 320, delay: 200, easing: 'ease', fill: 'both' })];
   }
 
-  // Back into the card that has the focus now (Home may have moved it to the first card in the same moment):
-  // the plate lands on it, then it dissolves.
+  // Back into the card that has the focus now (Home may have moved it to the first card in the same moment).
   function shrinkPlate() {
     if (!plateUp) return;
     plateUp = false;
-    const el = els.get(focusId), r = el && restingRect(focusId);
-    const share = r && plateId === itemIdOf(focusId) ? artShare(looks.get(el)) : 0;
-    const move = { duration: 420, easing: 'cubic-bezier(.3, .7, .15, 1)', fill: 'both' };
-    const fade = (delay, ms) => ({ delay, duration: ms, easing: 'linear', fill: 'both' });
-    const old = plateAnims, gone = [{ opacity: 1 }, { opacity: 0 }], hidden = [{ opacity: 0 }, { opacity: 0 }];
+    const key = cardOf(focusId) ? focusId : null, card = key && cardOf(key), r = key && rectOf(key), it = key && items.get(itemIdOf(key));
+    const old = plateAnims, move = { duration: 460, easing: 'cubic-bezier(.3, .7, .15, 1)', fill: 'both' };
+    const fade = (delay, ms) => ({ delay, duration: ms, easing: 'ease', fill: 'both' });
+    const gone = [{ opacity: 1 }, { opacity: 0 }];
     if (r) {
-      const to = artAt(r.left + r.width / 2, r.top + r.height / 2, r.height * (share || 0.5));
-      plateAnims = [launchEl.animate(gone, fade(270, 150)), launchEl.animate([{ transform: FULL }, { transform: plateAt(r) }], move),
-        launchPlate.animate([{ opacity: 0 }, { opacity: 1 }], share ? fade(140, 130) : fade(9999, 1)),
-        launchArt.animate(gone, share ? fade(260, 160) : fade(0, 160)), launchArt.animate([{ transform: artAt(VIEW_W / 2, 540, ART) }, { transform: to }], move)];
+      dressPlate(card, it);
+      launchArt.classList.add('on');
+      const to = artFrom(card, r);
+      plateAnims = [launchEl.animate([{ transform: FULL }, { transform: plateAt(r) }], move), launchDark.animate(gone, fade(40, 320)),
+        launchArt.animate([{ transform: ART_REST }, { transform: to || ART_REST }], move), launchEl.animate(gone, fade(400, 120)), launchArt.animate(gone, to ? fade(400, 120) : fade(0, 160))];
     } else {
-      plateAnims = [launchEl.animate([{ transform: FULL, opacity: 1 }, { transform: FULL, opacity: 0 }], fade(0, 260)), launchPlate.animate(hidden, fade(0, 1)),
-        launchArt.animate([{ transform: artAt(VIEW_W / 2, 540, ART), opacity: 1 }, { transform: artAt(VIEW_W / 2, 540, ART), opacity: 0 }], fade(0, 200))];
+      plateAnims = [launchEl.animate([{ transform: FULL, opacity: 1 }, { transform: FULL, opacity: 0 }], fade(0, 260)), launchDark.animate([{ opacity: 1 }, { opacity: 1 }], fade(0, 1)),
+        launchArt.animate([{ transform: ART_REST, opacity: 1 }, { transform: ART_REST, opacity: 0 }], fade(0, 200))];
     }
     for (const a of old) a.cancel();
+    busyUntil = performance.now() + 540;
     clearTimeout(plateTimer);
-    plateTimer = setTimeout(stopPlate, 460);
+    plateTimer = setTimeout(stopPlate, 540);
   }
 
   function restoreView() {
@@ -1562,12 +1205,13 @@
     if (plateUp) requestAnimationFrame(shrinkPlate);
   }
 
-  function launchId(id, title, el, params, iconHtml) {
-    growPlate(el, iconHtml);
+  // it: the item (for its icon). face: what stands in the middle instead of an icon (markup).
+  function launchId(id, title, key, params, it, face) {
+    growPlate(key, it, face);
     clearTimeout(leaveTimer);
     leaveTimer = setTimeout(restoreView, 7000);      // nothing took over: come back
-    if (!IS_TV) { setTimeout(() => { restoreView(); toast('Starte ' + title); }, 1200); return; }
-    luna(SAM + 'launch', params ? { id, params } : { id }).catch(err => {
+    if (!IS_TV) { setTimeout(() => { restoreView(); toast('Starte ' + title); }, 1400); return Promise.resolve(); }
+    return luna(SAM + 'launch', params ? { id, params } : { id }).catch(err => {
       restoreView();
       toast('„' + title + '“ lässt sich nicht starten' + (err && err.message ? ' (' + err.message + ')' : ''));
     });
@@ -1579,30 +1223,31 @@
   }
 
   function activate(key) {
-    if (key === 'hero:weather') { openWeatherApp(); return; }
-    if (key === 'hero:gemini') { openGeminiModal(); return; }
-    if (key === 'hero:audio') { openAudioSettings(); return; }
+    if (key === 'bar:weather') { openWeatherApp(null); return; }
+    if (key === 'bar:gemini') { openGeminiModal(); return; }
+    if (key === 'bar:audio') { openAudioSettings(); return; }
     if (tiles.has(key)) { activateTile(tiles.get(key)); return; }
-    launchItem(itemIdOf(key), els.get(key));
+    const it = items.get(itemIdOf(key));
+    if (!it) return;
+    if (it.id === WETTER_APP) openWeatherApp(key);
+    else if (it.kind === 'util') openMoreMenu();
+    else launchId(it.id, it.title, key, null, it);
   }
 
-  function launchItem(id, el) {
-    const it = items.get(id);
-    if (!it) return;
-    if (it.kind === 'util') { if (it.id === WETTER_APP) openWeatherApp(); else openMoreMenu(); return; }
-    launchId(it.id, it.title, el);
+  // Straight to the title on the open card. The app decides what it does with it; if it refuses, it opens as usual.
+  function watchTitle(key, t) {
+    const it = items.get(itemIdOf(key));
+    if (it) launchId(it.id, it.title, key, t.open, it);
   }
 
   /* ------------------------------------------------------------------ */
   /* Smart home actions (optimistic: the tile switches at once)          */
   /* ------------------------------------------------------------------ */
-  function popTile(id, cls) {
-    const el = els.get(id);
+  function popTile(id, failed) {           // a tile that was pressed gives way, one that failed shakes its head
+    const el = tileEls.get(id);
     if (!el) return;
-    el.classList.remove('pop', 'fail');
-    void el.offsetWidth;
-    el.classList.add(cls || 'pop');
-    setTimeout(() => el.classList.remove(cls || 'pop'), 460);
+    const steps = failed ? ['0 0', '-7px 0', '7px 0', '-5px 0', '0 0'].map(translate => ({ translate })) : [1, 0.965, 1].map(scale => ({ scale }));
+    el.animate(steps, { duration: failed ? 380 : 260, easing: 'ease' });
   }
 
   // Commands and polls can overlap (a poll started before a command answers after it; two quick presses
@@ -1653,7 +1298,7 @@
     if (failed.length) {
       const err = results.find(r => r && r.status !== 'ok');
       toast((failed.length === 1 ? failed[0].name : plural(failed.length, 'Gerät', 'Geräte')) + ': ' + ((err && err.error) || 'nicht erreichbar'), 3600);
-      if (tileId) popTile(tileId, 'fail');
+      if (tileId) popTile(tileId, true);
     }
     if (changed || failed.length) { renderTiles(); refreshMenu(); }   // e.g. the new colour at once, not with the next poll
     clearTimeout(smartRefreshTimer);
@@ -1665,7 +1310,7 @@
     if (t.kind === 'display') { screenOff(); return; }
     if (t.kind === 'spotify') { setAmbientMode(state.ambient && state.ambient.mode !== 'off' ? 'off' : ambientOnMode()); popTile(t.id); return; }
     if (t.kind === 'dev') {
-      if (t.offline) { toast(t.title + ' ist gerade nicht erreichbar'); popTile(t.id, 'fail'); fetchSmartDevices(); return; }
+      if (t.offline) { toast(t.title + ' ist gerade nicht erreichbar'); popTile(t.id, true); fetchSmartDevices(); return; }
       smartSet([t.dev], t.dev.state !== 'on', null, t.id);
       return;
     }
@@ -1673,7 +1318,7 @@
   }
 
   function screenOff() {
-    toast('Display wird ausgeschaltet – der Ton läuft weiter');
+    toast('Das Display geht aus, der Ton läuft weiter');
     setTimeout(() => {
       // Backend first; fall back to a direct luna call if it is down, slow or reports failure.
       api('/api/quick', { action: 'screen_off' }, 4000).then(data => {
@@ -1719,17 +1364,17 @@
   }
 
   /* ------------------------------------------------------------------ */
-  /* Menu                                                                */
+  /* Menu: a sheet on the right                                           */
   /* ------------------------------------------------------------------ */
-  const menuEl = $('menu'), menuList = $('menu-list'), menuIcon = $('menu-icon');
+  const menuEl = $('menu'), menuList = $('menu-list'), menuSwatch = $('menu-swatch');
   // Every menu is one list. Entries:
   //   action  { label, hint, action, danger, on (current choice: check mark), sub (opens a submenu: chevron), swatch }
   //   toggle  { label, hint, toggle: true|false, action }                       (a switch on the right)
   //   slider  { label, slider: { min, max, step, wrap, bar }, value(), text(v), hint(), change(v), full() }
-  //           ◀▶ move it (held/fast presses: 3 steps), OK = action or close, ◀ never leaves the menu
+  //           left and right move it (held/fast presses: 3 steps), OK = action or close, left never leaves the menu
   // Row heights are constants (style.css: height + 4 px gap), so scrolling and the cursor never read layout.
-  // A menu with `grid: <columns>` shows its entries as colour swatches instead; ◀▶▲▼ move between them.
-  const MENU_CLIP_H = 528, ROW_H = 66, SLIDER_H = 108;
+  // A menu with `grid: <columns>` shows its entries as colour swatches instead; the arrow keys move between them.
+  const MENU_CLIP_H = 704, ROW_H = 68, SLIDER_H = 112;
   let menu = null;              // { entries, index, back, onClose, rows, tops, grid }
   let menuArmed = true;         // OK only counts after the key that opened the menu was released
   let menuRefresh = null;       // rebuilds the open menu in place (live smart home state)
@@ -1738,34 +1383,16 @@
   function menuHead(def) {
     $('menu-title').textContent = def.title;
     $('menu-sub').textContent = def.sub || '';
-    menuIcon.className = '';
-    menuIcon.style.backgroundImage = def.icon ? 'url("' + def.icon + '")' : '';
-    menuIcon.style.setProperty('--c', def.color || '');
-    menuIcon.style.setProperty('--ink', def.lit && parseColor(def.color) ? inkOn(parseColor(def.color)) : '');
-    if (def.icon) { menuIcon.textContent = ''; menuIcon.classList.add('img'); }
-    else if (def.glyph) {
-      menuIcon.innerHTML = def.glyphHtml || svg(def.glyph);
-      menuIcon.classList.add('glyph');
-      if (def.round) menuIcon.classList.add('round');
-      if (def.lit) menuIcon.classList.add('lit');
-    } else if (def.swatch) { menuIcon.textContent = ''; menuIcon.classList.add('swatch', 'round'); }
-    else menuIcon.classList.add('none');
+    menuSwatch.hidden = !def.swatch;
   }
 
   function menuRow(entry, i) {
     const row = h('div', 'mi' + (entry.danger ? ' danger' : '') + (entry.on ? ' on' : '') + (entry.slider ? ' slider' : ''));
     row.setAttribute('role', entry.slider ? 'slider' : 'menuitem');
-    const top = h('div', 'mi-line');
-    const label = h('span', 'mi-label', entry.label);
-    if (entry.swatch) {
-      const sw = h('i', 'mi-swatch');
-      sw.style.setProperty('--sw', entry.swatch);
-      label.insertBefore(sw, label.firstChild);
-    }
-    top.appendChild(label);
-    const right = h('span', 'mi-right');
-    const hint = h('span', 'mi-hint', entry.slider ? '' : (entry.hint || ''));
+    const top = h('div', 'mi-line'), right = h('span', 'mi-right'), hint = h('span', 'mi-hint', entry.slider ? '' : (entry.hint || ''));
+    top.appendChild(h('span', 'mi-label', entry.label));
     right.appendChild(hint);
+    if (entry.swatch) right.appendChild(h('i', 'mi-swatch')).style.background = entry.swatch;
     if (entry.on) right.insertAdjacentHTML('beforeend', '<span class="mi-mark">' + svg('check') + '</span>');
     if (entry.sub) right.insertAdjacentHTML('beforeend', '<span class="mi-mark sub">' + svg('chevron') + '</span>');
     if (typeof entry.toggle === 'boolean') right.appendChild(h('i', 'mi-switch' + (entry.toggle ? ' on' : '')));
@@ -1774,13 +1401,10 @@
     const parts = { row, hint };
     if (entry.slider) {
       const bar = h('div', 'mi-bar ' + (entry.slider.bar || 'level'));
-      const fill = h('i', 'mi-fill');
-      const knobBox = h('span', 'mi-knob');
-      knobBox.appendChild(h('b', ''));
-      bar.appendChild(fill);
-      bar.appendChild(knobBox);
+      bar.appendChild(h('i', 'mi-fill'));
+      bar.appendChild(h('span', 'mi-knob')).appendChild(h('b', ''));
       row.appendChild(bar);
-      Object.assign(parts, { bar, fill, knobBox });
+      parts.bar = bar;
       bindSliderPointer(bar, i);
     }
     row.addEventListener('mousemove', e => { if (menu && menu.index !== i && pointerMoved(e)) menuFocus(i); });
@@ -1792,7 +1416,7 @@
   }
 
   function menuCell(entry, i) {
-    const row = h('div', 'mg' + (entry.on ? ' on' : '') + (entry.ring ? ' ring' : ''));
+    const row = h('div', 'mg' + (entry.on ? ' on' : '') + (entry.ring ? ' ' + entry.ring : ''));
     row.setAttribute('role', 'menuitem');
     const c = parseColor(entry.swatch);
     row.style.setProperty('--sw', entry.swatch || '');
@@ -1811,7 +1435,7 @@
     else if (dir === 'right') to = i % cols < cols - 1 && i < last ? i + 1 : -1;
     else if (dir === 'up') to = i - cols;
     else to = i + cols <= last ? i + cols : (Math.floor(i / cols) < Math.floor(last / cols) ? last : -1);
-    if (to >= 0) menuFocus(to); else bump(menu.rows[i].row, dir);
+    if (to >= 0) menuFocus(to); else nudge(menu.rows[i].row, dir);
   }
 
   function openMenu(def) {
@@ -1878,7 +1502,6 @@
     if (done) done();
     if (mode === 'menu') mode = 'home';
     flushRender();
-    refreshBillboard();                          // text and picture as they are now
     document.body.classList.remove('menu-open');
     setTimeout(() => { if (!menu) menuEl.hidden = true; }, 320);
   }
@@ -1898,11 +1521,10 @@
     const entry = menu && menu.entries[i], p = menu && menu.rows[i];
     if (!entry || !p || !p.bar) return;
     const s = entry.slider, v = sliderValue(entry);
-    const f = ((v - s.min) / (s.max - s.min)).toFixed(4);
-    p.bar.style.setProperty('--p', f);
+    p.bar.style.setProperty('--p', ((v - s.min) / (s.max - s.min)).toFixed(4));
     if (entry.full) p.bar.style.setProperty('--full', entry.full());
     const extra = entry.hint ? entry.hint() : '';
-    p.hint.textContent = (extra ? extra + '  ·  ' : '') + entry.text(v);
+    p.hint.textContent = (extra ? extra + ', ' : '') + entry.text(v);
   }
 
   let sliderLastKey = 0;
@@ -1915,7 +1537,7 @@
     let v = cur + dir * s.step * fast;
     if (s.wrap) v = ((v - s.min) % (s.max - s.min + s.step) + (s.max - s.min + s.step)) % (s.max - s.min + s.step) + s.min;
     else v = Math.max(s.min, Math.min(s.max, v));
-    if (v === cur) { bump(menu.rows[menu.index].bar, dir < 0 ? 'left' : 'right'); return; }
+    if (v === cur) { nudge(menu.rows[menu.index].bar, dir < 0 ? 'left' : 'right'); return; }
     sliderSet(menu.index, v);
   }
 
@@ -1961,7 +1583,6 @@
   let draftTimer = 0;
   function setLevel(d, v) {
     drafts.set(d.id + 'bri', { value: v, at: Date.now() });
-    liveLamp(d, { brightness: v });
     clearTimeout(draftTimer);
     draftTimer = setTimeout(() => sendLatest(d.id, () => smartSet([d], true, v, null).then(failed => {
       if (failed && failed.length) drafts.delete(d.id + 'bri');
@@ -1969,20 +1590,20 @@
   }
 
   function openCardMenu(id) {
-    if (id === 'hero:weather' || id === WETTER_APP) {
+    if (id === 'bar:weather' || itemIdOf(id) === WETTER_APP) {
       openMenu({
-        title: 'Wetter', sub: placeName() || 'Vorhersage', glyph: 'weather', glyphHtml: wx(weatherIcon()),
+        title: 'Wetter', sub: placeName(),
         entries: [
-          { label: 'WetterOnline öffnen', hint: 'Wetter & Radar', action: () => { closeMenu(); openWeatherApp(); } },
+          { label: 'WetterOnline öffnen', action: () => { closeMenu(); openWeatherApp(cardOf(id) ? id : null); } },
           { label: 'Wetter aktualisieren', action: () => { closeMenu(); fetchWeather(true); } }
         ]
       });
       return;
     }
-    if (id === 'hero:gemini') { openGeminiModal(); return; }
-    if (id === 'hero:audio') {
+    if (id === 'bar:gemini') { openGeminiModal(); return; }
+    if (id === 'bar:audio') {
       openMenu({
-        title: 'Audioausgabe', sub: $('audio-title').textContent, glyph: $('audio-icon').dataset.icon || 'speaker',
+        title: 'Ton', sub: $('audio').dataset.name || '',
         entries: [{ label: 'Ton-Einstellungen öffnen', action: () => { closeMenu(); openAudioSettings(); } }]
       });
       return;
@@ -1992,21 +1613,18 @@
     const it = items.get(itemId);
     if (!it) return;
     if (it.kind === 'util') { openMoreMenu(); return; }
-    const pinned = prefs.favorites.includes(itemId);
-    const entries = [{ label: it.kind === 'input' ? 'Umschalten' : 'Öffnen', action: () => { closeMenu(); activate(id); } }];
-    if (pinned) entries.push({ label: 'Nicht mehr anheften', hint: 'Reihenfolge nach Nutzung', action: () => { closeMenu(); setFavorite(itemId, false); } });
-    else entries.push({ label: 'Bei den Favoriten anheften', action: () => { closeMenu(); setFavorite(itemId, true); } });
+    const pinned = prefs.favorites.includes(itemId), t = titleOf(itemId), card = cardOf(id);
+    const entries = [];
+    // the title that is on the card right now; only for apps that take one along (backend: "open")
+    if (t && t.open && card && card.shown) entries.push({ label: '„' + t.title + '“ ansehen', action: () => { closeMenu(); watchTitle(id, t); } });
+    entries.push({ label: it.kind === 'input' ? 'Umschalten' : 'App öffnen', action: () => { closeMenu(); activate(id); } });
+    if (pinned) entries.push({ label: 'Nicht mehr anheften', action: () => { closeMenu(); setFavorite(itemId, false); } });
+    else entries.push({ label: 'In der ersten Reihe anheften', action: () => { closeMenu(); setFavorite(itemId, true); } });
     if (pinned && favIds.includes(itemId) && prefs.favorites.filter(x => favIds.includes(x)).length > 1) {
       entries.push({ label: 'Verschieben', action: () => { closeMenu(); startMove(itemId); } });
     }
     entries.push({ label: 'Ausblenden', danger: true, action: () => { closeMenu(); setHidden(itemId, true); } });
-    const el = els.get(id);
-    openMenu({ title: it.title, sub: it.kind === 'input' ? it.sub : (lastUse(itemId) ? 'Zuletzt ' + ago(lastUse(itemId)) : ''),
-      icon: it.icon || null, glyph: it.glyph || null, color: el ? el.style.getPropertyValue('--c') : '', entries });
-  }
-
-  function tileHead(t, title, sub) {
-    return { title, sub, glyph: t.icon, round: true, lit: !!t.on, color: t.on ? lampOf(t) : '' };
+    openMenu({ title: it.title, sub: it.kind === 'input' ? it.sub : (lastUse(itemId) ? 'Zuletzt ' + ago(lastUse(itemId)) : ''), entries });
   }
 
   function openTileMenu(id, index) {
@@ -2015,10 +1633,11 @@
     const again = () => openTileMenu(id, menu ? menu.index : 0);
     if (t.kind === 'spotify') { openAmbientMenu(index || 0); return; }
     if (t.kind === 'display') {
-      openMenu(Object.assign(tileHead(t, 'Display aus', 'Musik-Modus · der Ton läuft weiter'), {
-        hint: 'Nur das OLED-Panel geht aus. Jede Taste der Fernbedienung schaltet es wieder ein.',
-        entries: [{ label: 'Display jetzt ausschalten', action: () => { closeMenu(); screenOff(); } }]
-      }));
+      openMenu({
+        title: 'Display aus', sub: 'Der Ton läuft weiter',
+        hint: 'Nur das Bild geht aus. Jede Taste der Fernbedienung schaltet es wieder ein.',
+        entries: [{ label: 'Jetzt ausschalten', action: () => { closeMenu(); screenOff(); } }]
+      });
       return;
     }
     if (t.kind === 'dev') {
@@ -2039,28 +1658,27 @@
           action: () => openToneMenu(id, () => openTileMenu(id, entries.findIndex(x => x.label === 'Farbe'))) });
       }
       entries.push({ label: 'Hauptraum wechseln', hint: d.room, sub: true, action: () => openRoomPicker(again) });
-      openMenu(Object.assign(tileHead(t, d.name, d.room + ' · ' + deviceState(d)), { entries, index, refresh: again }));
+      openMenu({ title: d.name, sub: d.room, entries, index, refresh: again });
       return;
     }
     // room
-    const reachable = () => t.devs.filter(d => d.online !== false);
+    const gone = t.devs.filter(d => d.online === false).length;
     const entries = [
       { label: 'Alle einschalten', action: () => roomSet(t, true) },
       { label: 'Alle ausschalten', action: () => roomSet(t, false) }
     ];
     for (const d of t.devs) {
       const off = d.online === false;
-      entries.push({ label: d.name, hint: deviceState(d), toggle: d.state === 'on' && !off,
+      entries.push({ label: d.name, hint: d.state === 'on' || off ? tileState(d) : '', toggle: d.state === 'on' && !off,
         action: () => { if (off) toast(d.name + ' ist gerade nicht erreichbar'); else smartSet([d], d.state !== 'on', null, id); } });
     }
-    entries.push({ label: 'Als Hauptraum zeigen', hint: 'Geräte einzeln', action: () => { setMainRoom(t.room); closeMenu(); } });
-    openMenu(Object.assign(tileHead(t, t.room, t.state + (reachable().length < t.devs.length ? ' · ' + (t.devs.length - reachable().length) + ' nicht erreichbar' : '')),
-      { entries, index, refresh: again }));
+    entries.push({ label: 'Als Hauptraum zeigen', action: () => { setMainRoom(t.room); closeMenu(); } });
+    openMenu({ title: t.room, sub: t.state + (gone && gone < t.devs.length ? ', ' + gone + ' nicht erreichbar' : ''), entries, index, refresh: again });
   }
 
   function roomSet(t, on) {
     const reachable = t.devs.filter(d => d.online !== false);
-    if (!reachable.length) { toast(t.room + ': kein Gerät erreichbar'); popTile(t.id, 'fail'); fetchSmartDevices(); return; }
+    if (!reachable.length) { toast(t.room + ': kein Gerät erreichbar'); popTile(t.id, true); fetchSmartDevices(); return; }
     smartSet(reachable, on, null, t.id);
   }
 
@@ -2103,17 +1721,14 @@
     const custom = !!toneName(d) && !TONES.some(x => toneIs(d, x));
     const entries = tones.map(x => ({ label: x.label, on: toneIs(d, x), swatch: x.color || kelvinHex(x.kelvin),
       action: () => smartSet([d], true, null, id, x.kelvin ? { kelvin: x.kelvin } : { color: x.color }) }));
-    entries.push({ label: caps.includes('color') ? 'Eigene …' : 'Stufenlos …', on: custom, ring: caps.includes('color') ? 'hue' : 'white',
+    entries.push({ label: caps.includes('color') ? 'Eigene' : 'Stufenlos', on: custom, ring: caps.includes('color') ? 'hue' : 'white',
       action: () => openPicker(id, () => openToneMenu(id, back, entries.length - 1)) });
     const current = entries.findIndex(x => x.on);
-    openMenu(Object.assign(tileHead(t, 'Farbe', d.name + ' · ' + (toneName(d) || deviceState(d))), {
-      grid: 4, entries, index: index != null ? index : Math.max(0, current), refresh: again, back,
-      hint: 'OK stellt die Farbe ein, das Menü bleibt offen.'
-    }));
+    openMenu({ title: 'Farbe', sub: d.name, grid: 3, entries, index: index != null ? index : Math.max(0, current), refresh: again, back });
   }
 
   /* Colour picker: every colour (hue + saturation) and every white tone, live on the lamp. Three sliders in
-     the same menu: ▲▼ picks one, ◀▶ moves it (held keys move faster), OK closes, Back returns to the colours.
+     the same menu: up and down picks one, left and right moves it (held keys faster), OK closes, Back returns to the colours.
      The slider moved last is "aktiv" and decides whether the lamp gets a colour or a white tone. */
   const KELVIN_MIN = 2200, KELVIN_MAX = 6500;
 
@@ -2155,7 +1770,6 @@
       p.dirty = true;
       clearTimeout(p.timer);
       p.timer = setTimeout(send, 160);
-      liveLamp(d, { color: shown(), kelvin: null });
     };
     const active = on => (on ? 'aktiv' : '');
     const entries = [];
@@ -2169,13 +1783,13 @@
     }
     if (white) {
       entries.push({ label: 'Weißton', slider: { min: KELVIN_MIN, max: KELVIN_MAX, step: 100, bar: 'kelvin' },
-        value: () => p.k, text: v => Math.round(v) + ' K', hint: () => active(p.white),
+        value: () => p.k, text: v => Math.round(v) + ' K', hint: () => (color ? active(p.white) : ''),
         change: v => { p.k = v; p.white = true; changed(); } });
     }
     openMenu({ title: color ? 'Eigene Farbe' : 'Eigener Weißton', sub: d.name, swatch: true, entries, back, onClose: send,
       index: p.white && white ? entries.length - 1 : 0,
-      hint: '▲▼ Regler wählen  ·  ◀▶ verstellen (halten = schneller)  ·  OK fertig' });
-    menu.paint = () => menuIcon.style.setProperty('--c', shown());
+      hint: 'Links und rechts verstellt den Regler, gedrückt halten geht schneller.' });
+    menu.paint = () => { menuSwatch.style.background = shown(); };
     menu.paint();
   }
 
@@ -2185,9 +1799,9 @@
   /* settings (mode, calibration); the backend does all the work.        */
   /* ------------------------------------------------------------------ */
   const AMBIENT_MODES = [
-    { mode: 'off', label: 'Aus', hint: 'Lampe bleibt, wie sie ist' },
-    { mode: 'spotify', label: 'Spotify', hint: 'Farbe des Songs, der auf dem TV läuft' },
-    { mode: 'ambilight', label: 'Ambilight', hint: 'Spotify, sonst die Farben vom Bildschirm' }
+    { mode: 'off', label: 'Aus', hint: '' },
+    { mode: 'spotify', label: 'Spotify', hint: 'Farbe des Songs' },
+    { mode: 'ambilight', label: 'Ambilight', hint: 'Farben vom Bild' }
   ];
   const AMBIENT_SAMPLE = '#f07628';   // slider colours before any colour was seen
   const ambientDraft = {};            // calibration values being changed: key -> {value, at}
@@ -2199,43 +1813,20 @@
   const ambientLit = a => (a.state === 'active' || a.state === 'preview') && /^#[0-9a-f]{6}$/i.test(a.sent || '');
   const ambientTrouble = a => a.mode !== 'off' && a.state === 'error';
 
-  function ambientStateText(a) {
-    if (a.mode === 'off') return 'Aus';
-    const s = { active: 'aktiv', preview: 'Vorschau', idle: 'wartet', lamp_off: 'Lampe aus', override: 'pausiert',
-      error: 'Problem', off: 'Aus', starting: '…' }[a.state] || '…';
-    return ambientModeLabel(a.mode) + ' · ' + s;
-  }
-
   function ambientTile(a) {
-    return { id: AMBIENT_TILE, kind: 'spotify', title: 'Spotify-Licht', state: ambientStateText(a), on: a.mode !== 'off',
-      offline: ambientTrouble(a), lamp: ambientLit(a) ? a.sent : '#1ed760', icon: 'music' };
+    const text = a.mode === 'off' ? 'Aus' : { active: ambientModeLabel(a.mode), preview: 'Vorschau', idle: 'Wartet auf Musik', lamp_off: 'Lampe aus',
+      override: 'Pausiert', error: 'Nicht erreichbar', off: 'Aus' }[a.state] || '…';
+    return { id: AMBIENT_TILE, kind: 'spotify', title: 'Spotify-Licht', state: text, on: a.mode !== 'off', offline: ambientTrouble(a), lamp: ambientLit(a) ? a.sent : '#1ed760' };
   }
 
   // one line saying what the lamp does right now (the backend's message is more specific when there is one)
   function ambientSentence(a) {
-    if (a.mode === 'off') return 'Ausgeschaltet – die Lampe bleibt, wie sie ist';
-    if (a.state === 'active') return a.source === 'screen' ? 'Die Lampe zeigt die Farben vom Bildschirm' : 'Die Lampe zeigt die Farbe des Songs';
-    if (a.state === 'preview') return 'Vorschau der Kalibrierung';
+    if (a.mode === 'off') return 'Aus, die Lampe bleibt, wie sie ist';
+    if (a.state === 'active') return a.source === 'screen' ? 'Die Lampe zeigt die Farben vom Bild' : 'Die Lampe zeigt die Farbe des Songs';
+    if (a.state === 'preview') return 'Vorschau der Einstellung';
     if (a.message) return a.message;
     return a.mode === 'ambilight' ? 'Wartet auf Musik oder ein Bild' : 'Wartet auf Musik vom Fernseher';
   }
-
-  function ambientBillboard(t) {
-    const a = state.ambient || {}, song = a.mode === 'off' ? null : nowPlaying();
-    const meta = [];
-    if (song) meta.push({ swatch: ambientLit(a) ? a.sent : null, text: song.name + (song.artist ? ' – ' + song.artist : '') });
-    if (a.lamp && a.lamp.name) meta.push({ icon: 'bulb', text: a.lamp.name });
-    if (ambientTrouble(a)) meta.push({ warn: true, text: ambientStateText(a) });
-    return { kicker: 'Smart Home · ' + (a.mode === 'off' ? 'Aus' : ambientModeLabel(a.mode)), title: 'Spotify-Licht', desc: ambientSentence(a), meta,
-      keys: [['OK', a.mode === 'off' ? 'Einschalten (' + ambientModeLabel(ambientOnMode()) + ')' : 'Ausschalten'],
-        [{ text: 'OK', hold: true }, 'Modus & Kalibrierung']],
-      icon: 'music', lamp: t.on ? t.lamp : '', cover: song ? song.cover : '',
-      scene: mode === 'menu' && menu && menu.ambient ? ambientLamp() : song ? songScene(song) : t.on ? inColors('pulse', [30, 215, 96], [0, 201, 167]) : PLAIN };
-  }
-
-  // its menu shows the lamp itself, in the colour the sliders make out of the cover
-  const ambientLamp = () => lampScene({ type: 'light', state: state.ambient && state.ambient.mode === 'off' ? 'off' : 'on',
-    color: ambientShifted(ambientCal('hue_shift'), ambientCal('saturation')), brightness: ambientCal('brightness') });
 
   // poll fast only while someone looks at it
   const ambientHot = () => focusId === AMBIENT_TILE || (!!focusId && itemIdOf(focusId) === SPOTIFY) || (mode === 'menu' && !!menu && !!menu.ambient);
@@ -2245,22 +1836,17 @@
     let a;
     try { a = await api('/api/spotify/ambient', undefined, 5000); } catch (e) { return; }   // backend down: the smart home row says so
     if (!a || typeof a.mode !== 'string' || seq !== ambientModeSeq) return;   // older backend without the feature: no tile
-    await readCover(coverUrl(a.track && a.track.cover), 1500);     // title, cover and picture change in the same moment
-    if (seq === ambientModeSeq) applyAmbient(a);
+    applyAmbient(a);
   }
 
   function applyAmbient(a) {
-    const before = JSON.stringify(state.ambient), last = nowPlaying();
+    const before = JSON.stringify(state.ambient);
     state.ambient = a;
     if (JSON.stringify(a) === before) return;
     renderTiles();
-    if (itemIdOf(focusId || '') === SPOTIFY && bbKey === focusId) {
-      const id = song => (song ? song.name + song.cover : ''), next = id(last) !== id(nowPlaying());
-      if (next) heading = 'right';                                 // another song: it comes in like the next card would
-      showBillboard(bbKey, next);
-    }
+    paintCards();                                    // another song: its cover comes onto the card, the text with it
     if (mode === 'menu' && menu && menu.ambient) {   // the open menu: header only (rebuilding it would move the sliders under the user's hand)
-      $('menu-sub').textContent = ambientMenuSub();
+      $('menu-sub').textContent = ambientSentence(a);
       if (menu.paint) menu.paint();
     }
   }
@@ -2276,7 +1862,7 @@
       if (a && a.success) applyAmbient(a); else throw new Error((a && a.error) || 'failed');
     }).catch(() => {
       toast('Spotify-Licht: Einstellung nicht gespeichert');
-      popTile(AMBIENT_TILE, 'fail');
+      popTile(AMBIENT_TILE, true);
       ambientModeSeq++;
       fetchAmbient();
     });
@@ -2311,11 +1897,6 @@
     return hsvHex(((hs.h + shift) % 360 + 360) % 360, Math.max(0, Math.min(1, hs.s * satFactor)));
   }
 
-  function ambientMenuSub() {
-    const a = state.ambient || {};
-    return (a.lamp && a.lamp.name ? a.lamp.name + ' · ' : '') + ambientStateText(a);
-  }
-
   function openAmbientMenu(index) {
     if (!state.ambient) { closeMenu(); return; }
     const again = () => openAmbientMenu(menu ? menu.index : 0);
@@ -2336,13 +1917,11 @@
       full: () => 'linear-gradient(90deg,' + [-180, -120, -60, 0, 60, 120, 180].map(d => ambientShifted(d, Math.max(ambientCal('saturation'), 0.6))).join(',') + ')',
       change: v => setAmbientCal('hue_shift', v)
     });
-    openMenu({ title: 'Spotify-Licht', sub: ambientMenuSub(), swatch: true, entries, index,
-      hint: 'Die Regler wirken sofort auf die Lampe, auch ohne Musik (10 s Vorschau).' });
+    const lamp = state.ambient.lamp && state.ambient.lamp.name;
+    openMenu({ title: 'Spotify-Licht', sub: ambientSentence(state.ambient), swatch: true, entries, index,
+      hint: 'Ambilight nimmt die Farbe des Songs, ohne Musik die Farben vom Bild. Die Regler wirken sofort' + (lamp ? ' auf „' + lamp + '“.' : ' auf die Lampe.') });
     menu.ambient = true;
-    menu.paint = () => {
-      menuIcon.style.setProperty('--c', ambientShifted(ambientCal('hue_shift'), ambientCal('saturation')));
-      liveStage(ambientLamp());
-    };
+    menu.paint = () => { menuSwatch.style.background = ambientShifted(ambientCal('hue_shift'), ambientCal('saturation')); };
     menu.paint();
   }
 
@@ -2361,19 +1940,16 @@
     const entries = rooms.length
       ? rooms.map(r => ({ label: r, hint: plural(devs.filter(d => d.room === r).length, 'Gerät', 'Geräte'),
         on: r === main, action: () => { setMainRoom(r); closeMenu(); } }))
-      : [{ label: 'Keine Smart-Home-Geräte', hint: 'zurück', action: goBack }];
-    openMenu({
-      title: 'Hauptraum', sub: 'Seine Geräte erscheinen einzeln', glyph: 'room', round: true,
-      entries, index: Math.max(0, rooms.indexOf(main)), back: goBack
-    });
+      : [{ label: 'Keine Geräte eingerichtet', hint: 'zurück', action: goBack }];
+    openMenu({ title: 'Hauptraum', sub: 'Seine Geräte stehen einzeln in der Reihe', entries, index: Math.max(0, rooms.indexOf(main)), back: goBack });
   }
 
   function openMoreMenu(index) {
     const hidden = hiddenItems();
     openMenu({
-      title: 'Mehr', sub: 'Apps & Einstellungen', glyph: 'more', index,
+      title: 'Mehr', index,
       entries: [
-        { label: 'Smart Home: Hauptraum', hint: mainRoom(smartDevices()) || '–', sub: true, action: () => openRoomPicker() },
+        { label: 'Hauptraum', hint: mainRoom(smartDevices()) || 'keiner', sub: true, action: () => openRoomPicker() },
         { label: 'Ausgeblendete Apps', hint: String(hidden.length), sub: true, action: () => openHiddenMenu(0) },
         { label: 'Uhr im Bildschirmschoner', toggle: prefs.saver !== 'black', action: () => {
           prefs.saver = prefs.saver === 'black' ? 'clock' : 'black';
@@ -2385,7 +1961,7 @@
         { label: 'LG-Startbildschirm öffnen', action: () => { closeMenu(); openLgHome(); } },
         { label: 'Auf Standard zurücksetzen', danger: true, sub: true, action: openResetMenu }
       ],
-      hint: 'Tipp: OK gedrückt halten öffnet das Menü jeder Kachel.'
+      hint: 'OK gedrückt halten öffnet das Menü jeder Karte und jeder Lampe.'
     });
   }
 
@@ -2394,15 +1970,14 @@
     const entries = hidden.length
       ? hidden.map(it => ({ label: it.title, hint: 'einblenden', action: () => { setHidden(it.id, false); openHiddenMenu(menu ? menu.index : 0); } }))
       : [{ label: 'Keine ausgeblendeten Apps', hint: 'zurück', action: () => openMoreMenu(1) }];
-    openMenu({ title: 'Ausgeblendete Apps', sub: hidden.length ? plural(hidden.length, 'App', 'Apps') : '', glyph: 'more',
-      entries, index, back: () => openMoreMenu(1), hint: hidden.length ? 'OK blendet die App wieder ein.' : '' });
+    openMenu({ title: 'Ausgeblendete Apps', sub: hidden.length ? plural(hidden.length, 'App', 'Apps') : '', entries, index, back: () => openMoreMenu(1) });
   }
 
   function openResetMenu() {
     openMenu({
-      title: 'Zurücksetzen?', sub: 'Favoriten, Ausblendungen und Hauptraum', glyph: 'refresh', back: () => openMoreMenu(6), index: 1,
+      title: 'Zurücksetzen?', sub: 'Angeheftete und ausgeblendete Apps, Hauptraum', back: () => openMoreMenu(6), index: 1,
       entries: [
-        { label: 'Ja, alles zurücksetzen', danger: true, action: () => { prefs = clone(DEFAULTS); savePrefs(); closeMenu(); focusId = null; render(); toast('Zurückgesetzt'); } },
+        { label: 'Ja, alles zurücksetzen', danger: true, action: () => { prefs = clone(DEFAULTS); savePrefs(); closeMenu(); render(); setFocus(firstId()); toast('Zurückgesetzt'); } },
         { label: 'Abbrechen', action: () => openMoreMenu(6) }
       ]
     });
@@ -2427,9 +2002,9 @@
       prefs.hidden = prefs.hidden.filter(x => x !== id);
     }
     savePrefs();
-    if (on) focusId = 'favs|' + id;              // follow the card into the first row
     render();
-    toast(on ? 'Bei den Favoriten angeheftet' : 'Nicht mehr angeheftet – Reihenfolge folgt der Nutzung');
+    if (on && cardOf('favs|' + id)) setFocus('favs|' + id);              // follow the card into the first row
+    toast(on ? 'In der ersten Reihe angeheftet' : 'Nicht mehr angeheftet, die Reihenfolge folgt der Nutzung');
   }
 
   function setHidden(id, on) {
@@ -2447,25 +2022,22 @@
     }
     savePrefs();
     render();
-    if (it) toast(on ? '„' + it.title + '“ ausgeblendet – unter „Mehr“ wieder einblendbar' : '„' + it.title + '“ eingeblendet');
+    if (it) toast(on ? '„' + it.title + '“ ausgeblendet, unter „Mehr“ kommt es zurück' : '„' + it.title + '“ eingeblendet');
   }
 
   function startMove(id) {
     const key = 'favs|' + id;
-    const el = els.get(key);
-    if (!el) return;
+    if (!cardOf(key)) return;
     setFocus(key);
     mode = 'move';
-    el.classList.add('moving');
     document.body.classList.add('moving');
-    toast('Pfeiltasten verschieben · OK fertig', 4000);
+    toast('Mit den Pfeiltasten verschieben, OK zum Fertigstellen', 4000);
   }
 
   function endMove() {
     mode = 'home';
     flushRender();
     document.body.classList.remove('moving');
-    for (const el of document.querySelectorAll('.card.moving')) el.classList.remove('moving');
   }
 
   function moveCard(dir) {
@@ -2473,13 +2045,11 @@
     const list = prefs.favorites.filter((x, i, arr) => favIds.includes(x) && arr.indexOf(x) === i);
     const from = list.indexOf(id);
     const to = from + ({ left: -1, right: 1, up: 0, down: 0 })[dir];
-    if (from < 0 || to < 0 || to >= list.length || to === from) { bump(els.get(key), dir); return; }
+    if (from < 0 || to < 0 || to >= list.length || to === from) { bump(key, dir); return; }
     list.splice(to, 0, list.splice(from, 1)[0]);
     prefs.favorites = list.concat(prefs.favorites.filter(x => !list.includes(x)));
     savePrefs();
-    render();
-    const el = els.get(key);
-    if (el) el.classList.add('moving');
+    render(true);
   }
 
   /* ------------------------------------------------------------------ */
@@ -2492,13 +2062,18 @@
   let okBlocked = false;         // OK is still held from an action that just finished: ignore until released
 
   function pressed(on) {
-    const el = els.get(focusId);
+    const el = elOf(focusId);
     if (el) el.classList.toggle('pressed', on);
   }
 
   document.addEventListener('keydown', e => {
-    const k = e.keyCode;
+    const k = e.keyCode, asleep = document.body.classList.contains('screensaver');
     wake();                        // any key counts as activity (also inside Gemini, also colour keys)
+    if (asleep) {                  // there was nothing to be seen: the first key only brings the picture back
+      if (k === KEY.OK && !geminiModalOpen) okBlocked = true;
+      e.preventDefault();
+      return;
+    }
     if (geminiModalOpen) {
       if (k === KEY.BACK || k === KEY.ESC) { e.preventDefault(); closeGeminiModal(); return; }
       if (k in DIRS) { e.preventDefault(); geminiKey(k); return; }
@@ -2583,7 +2158,6 @@
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => toastEl.classList.remove('show'), ms || 2600);
   }
-
   const two = n => (n < 10 ? '0' : '') + n;
   const dateFmt = new Intl.DateTimeFormat('de-DE', { weekday: 'long', day: 'numeric', month: 'long' });
   let shownMinute = -1;
@@ -2591,10 +2165,7 @@
     const d = new Date();
     if (d.getMinutes() === shownMinute) return;
     shownMinute = d.getMinutes();
-    $('hh').textContent = two(d.getHours());
-    $('mm').textContent = two(d.getMinutes());
-    $('date').textContent = dateFmt.format(d);
-    if (!tiles.has(bbKey)) refreshBillboard();       // keeps "zuletzt vor …" and the sky current
+    $('clock').textContent = two(d.getHours()) + ':' + two(d.getMinutes());
   }
 
   let lastInput = Date.now();
@@ -2616,7 +2187,7 @@
       if (saverMinute < 0) return;
       const cur = lastWeather && lastWeather.current;
       $('saver-clock').textContent = two(d.getHours()) + ':' + two(minute);
-      $('saver-line').textContent = dateFmt.format(d) + (cur && num(cur.temperature_2m) && !weatherFailed ? ' · ' + deg(cur.temperature_2m) : '');
+      $('saver-line').textContent = dateFmt.format(d) + (cur && num(cur.temperature_2m) && !weatherFailed ? ', ' + deg(cur.temperature_2m) : '');
       box.style.transform = 'translate(' + Math.round(110 + Math.random() * 1240) + 'px,' + Math.round(90 + Math.random() * 690) + 'px)';
       box.classList.remove('gone');
     };
@@ -2705,6 +2276,8 @@
     refreshData(false);
     fetchSmartDevices();
     fetchAmbient();
+    fetchTitles();
+    turnTitles();
   }
 
   // A relaunch means "Home was pressed" (launcherd redirects LG home here): start fresh at the top.
@@ -2803,9 +2376,10 @@
   /* ------------------------------------------------------------------ */
   // The fake backend answers the same endpoints as gemini-tv-controller/server.py, so the preview runs the
   // real code paths (polls, optimistic commands, failures). Query flags for testing unhappy states:
-  //   backend=offline|slow   smart=none|offline|mixed   smartdelay=<ms>   weather=error   gemini=error|slow
-  //   apps=none (no data/apps.json)   long=1 (very long names)   code=<WMO weather code>   hour=<0-23.99> (sky)
+  //   backend=offline|slow   smart=none|offline|mixed   smartdelay=<ms>   weather=error   gemini=error|slow|long
+  //   apps=none (no data/apps.json)   long=1 (very long names)   code=<WMO weather code>   hour=<0-23.99> (the moon in the weather icon)
   //   spotify=off|error|none (none: an older backend without the feature)   songs=<ms> (another song that often)
+  //   titles=none|broken|live (none: an older backend, broken: pictures that do not load, live: the real backend on this PC)
   if (!IS_TV) {
     // LG's fonts are not in the repo (licence). The TV has them built in; on the PC the preview uses
     // "LG Smart UI" only if it is installed locally, otherwise the fallback fonts from style.css.
@@ -2834,18 +2408,52 @@
     if (q.smart === 'none') fake = [];
     const calls = [];
     window.__previewCalls = calls;
-    // own abstract covers, so the preview needs no network and shows nobody's artwork
-    const coverArt = (sky, sea, low, sun, glow, line, hills) => 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="640"><defs>' +
-      '<linearGradient id="a" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="' + sky + '"/><stop offset=".55" stop-color="' + sea + '"/><stop offset="1" stop-color="' + low + '"/></linearGradient>' +
-      '<linearGradient id="b" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="' + sun + '"/><stop offset="1" stop-color="' + glow + '"/></linearGradient></defs>' +
-      '<rect width="640" height="640" fill="url(#a)"/><circle cx="320" cy="330" r="150" fill="url(#b)"/>' +
-      [0, 1, 2, 3, 4, 5, 6, 7].map(i => '<rect x="0" y="' + (344 + i * 19) + '" width="640" height="' + (3 + i * 1.8) + '" fill="' + line + '"/>').join('') +
-      '<path d="M0 640V520l60-30 40 24 70-64 60 50 50-28 70 70 60-46 70 40 60-60 100 74v90z" fill="' + hills + '"/></svg>');
-    const TRACKS = [{ name: 'Lichter der Stadt', artist: 'Beispielband', cover: coverArt('#2a1140', '#c2347a', '#ff9a3c', '#ffe0a0', '#ff7a3c', '#a52f73', '#170a26') },
-      { name: 'Nordwind', artist: 'Musterduo', cover: coverArt('#06122e', '#1668b8', '#48e0c8', '#e8fff4', '#4fd0ff', '#125a9e', '#04101f') }];
+    // Own pictures, drawn here: the preview needs no network and shows nobody's artwork.
+    const draw = (w, h, type, paint) => { const c = document.createElement('canvas'); c.width = w; c.height = h; paint(c.getContext('2d'), w, h); return c.toDataURL(type, 0.9); };
+    const cover = (sky, sea, low, sun, line) => draw(640, 640, 'image/jpeg', (x, w) => {
+      const g = x.createLinearGradient(0, 0, 0, w);
+      [sky, sea, low].forEach((c, i) => g.addColorStop(i / 2, c));
+      x.fillStyle = g; x.fillRect(0, 0, w, w);
+      x.fillStyle = sun; x.beginPath(); x.arc(320, 330, 150, 0, 7); x.fill();
+      x.fillStyle = line; for (let i = 0; i < 8; i++) x.fillRect(0, 344 + i * 19, w, 3 + i * 1.8);
+    });
+    const landscape = (seed, sky, far, near, sun) => draw(1280, 720, 'image/jpeg', (x, w, h) => {
+      let s = seed * 7919 + 17;
+      const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647;
+      const g = x.createLinearGradient(0, 0, 0, h * 0.8);
+      sky.forEach((c, i) => g.addColorStop(i / (sky.length - 1), c));
+      x.fillStyle = g; x.fillRect(0, 0, w, h);
+      x.fillStyle = sun; x.beginPath(); x.arc(w * (0.55 + 0.3 * rnd()), h * (0.24 + 0.2 * rnd()), 44 + 40 * rnd(), 0, 7); x.fill();
+      for (let k = 0; k < 5; k++) {
+        const t = k / 4, base = h * (0.46 + 0.12 * k), waves = [1, 2, 4, 7, 13].map(f => [f, rnd() * 7, (0.6 + rnd()) * h * 0.075 / Math.sqrt(f)]);
+        x.fillStyle = rgb(parseColor(far).map((v, i) => v + (parseColor(near)[i] - v) * t));
+        x.beginPath(); x.moveTo(0, h);
+        for (let i = 0; i <= w; i += 5) x.lineTo(i, base + waves.reduce((sum, [f, p, a]) => sum + a * Math.sin(i / w * 6.28 * f * 0.7 + p), 0));
+        x.lineTo(w, h); x.fill();
+        if (k > 2) for (let i = 0; i < 26; i++) { const px = rnd() * w, tall = (30 + 60 * rnd()) * (k - 1.6), py = base + 30 * k; x.beginPath(); x.moveTo(px, py - tall); x.lineTo(px + tall * 0.2, py + 60); x.lineTo(px - tall * 0.2, py + 60); x.fill(); }
+      }
+    });
+    const lettering = (text, font) => draw(900, 170, 'image/png', x => { x.font = font; x.fillStyle = '#fff'; x.textBaseline = 'middle'; x.fillText(text, 12, 86, 870); });
+    const SCENES = [[['#1a2b4c', '#d9784a', '#ffd08a'], '#8a5a63', '#140d16', '#fff2cf'], [['#04101f', '#123a55', '#2f6f7e'], '#2a5a68', '#040b10', '#e9f4ff'], [['#6c8fb0', '#c9d8df', '#f3e6cf'], '#93a9b0', '#22332c', '#ffffff'],
+      [['#3a1d2e', '#a8443c', '#f0a050'], '#7d3a35', '#1a0a0c', '#ffd9a0'], [['#0c0f1d', '#2b2f55', '#7a5a86'], '#4a4370', '#0a0a14', '#f4ecff'], [['#87b5c9', '#dfe9e4', '#f6f0dc'], '#a7bfae', '#2e4a2c', '#fffdf0']];
+    const FILMS = [['Nordlicht', 'Eine Wetterforscherin findet im ewigen Eis eine Station, die es auf keiner Karte gibt.', 'Platz 1 in Deutschland', '600 118px Georgia, serif'],
+      ['Haus am See', 'Drei Geschwister erben ein Haus und ein Geheimnis, das älter ist als sie selbst.', 'Neue Serie', null],
+      ['Die Grenzgänger', 'Vier Bergführer wagen im Winter eine Route, von der noch niemand zurückgekommen ist.', 'Neue Staffel', '800 104px Arial, sans-serif'],
+      ['Neun Tage im Mai', 'Ein Dorf, eine Hochzeit und ein Gast, den niemand eingeladen hat.', 'Beliebt', 'italic 500 104px Georgia, serif']];
+    let made = null;
+    function previewTitles() {
+      if (made) return made;
+      const film = (i, k) => { const f = FILMS[(i + k) % 4], n = i * 4 + k; return { title: f[0], text: f[1], note: f[2], image: q.titles === 'broken' ? 'data:image/jpeg,x' : landscape(n + 1, ...SCENES[(n + i) % 6]), logo: f[3] ? lettering(f[0], f[3]) : null,
+        focus: [0.6, 0.4], open: i === 0 ? { contentTarget: 'm=preview' } : null }; };
+      made = { updated: 1, apps: {}, photos: [0, 1, 2, 3].map(k => ({ image: landscape(60 + k, ...SCENES[(k + 2) % 6]), text: 'Beispielbild ' + (k + 1), credit: 'gezeichnet' })) };
+      ['netflix', 'prime', 'appletv', 'ard', 'zdf'].forEach((app, i) => { made.apps[app] = [0, 1, 2, 3].map(k => film(i, k)); });
+      return made;
+    }
+    const TRACKS = [{ name: 'Lichter der Stadt', artist: 'Beispielband', cover: cover('#2a1140', '#c2347a', '#ff9a3c', '#ffe0a0', '#a52f73') },
+      { name: 'Nordwind', artist: 'Musterduo', cover: cover('#06122e', '#1668b8', '#48e0c8', '#e8fff4', '#125a9e') }];
     const fakeAmbient = { mode: q.spotify === 'off' ? 'off' : 'spotify', state: q.spotify === 'off' ? 'off' : (q.spotify === 'error' ? 'error' : 'active'),
       message: q.spotify === 'error' ? 'Spotify-App nicht lesbar' : '', calibration: { saturation: 1.4, brightness: 35, hue_shift: 0 },
-      lamp: { id: '0a0000000002', name: 'Arbeitszimmer Fernseher Bar' }, source: 'spotify',
+      lamp: { id: '0a0000000002', name: 'Fernseher Bar' }, source: 'spotify',
       track: TRACKS[0],
       color: '#f07628', sent: '#ff5a0a', active: true, override: false };
     const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -2888,13 +2496,17 @@
             fakeAmbient.sent = hsvHex(((hs.h + fakeAmbient.calibration.hue_shift) % 360 + 360) % 360, Math.min(1, hs.s * fakeAmbient.calibration.saturation));
           }
           fakeAmbient.state = fakeAmbient.mode === 'off' ? 'off' : (q.spotify === 'error' ? 'error' : 'active');
-          return Object.assign(JSON.parse(JSON.stringify(fakeAmbient)), path === '/api/spotify/ambient' ? {} : { success: true });
+          return Object.assign(JSON.parse(JSON.stringify(fakeAmbient)), fakeAmbient.mode === 'off' ? { track: null } : null, path === '/api/spotify/ambient' ? null : { success: true });
         });
       }
       if (path === '/api/weather') return answer(slow || 120, () => (q.weather === 'error' ? { error: 'timed out' } : WEATHER));
       if (path === '/api/quick') return answer(slow || 100, () => ({ success: true, action: body.action }));
+      if (path === '/api/titles') return q.titles === 'live' ? fetch(BACKEND + path).then(r => r.json()) : answer(slow || 60, () => (q.titles === 'none' ? { error: 'Nicht gefunden' } : previewTitles()));
       if (path === '/api/command') {
         if (q.gemini === 'error') { await wait(300); throw new TypeError('Failed to fetch'); }
+        if (q.gemini === 'long') return answer(300, () => ({ text: '### Pfannkuchen für zwei\n\n' + ['250 g Mehl', '2 Eier', '400 ml Milch', 'eine Prise Salz', 'etwas Butter für die Pfanne'].map(x => '- ' + x).join('\n') +
+          '\n\nVerrühre alles zu einem glatten Teig und lass ihn zehn Minuten ruhen. Er darf ruhig noch ein wenig dünnflüssig sein.\n\nErhitze die Butter bei mittlerer Hitze, gib eine Kelle Teig hinein und wende den Pfannkuchen, ' +
+          'sobald die Oberseite nicht mehr feucht glänzt. Das dauert etwa zwei Minuten je Seite.\n\nDazu passen Apfelmus, Zimt und Zucker. **Tipp:** Der erste gelingt selten, der zweite fast immer.', suggestions: ['Ohne Ei', 'Herzhafte Füllung'] }));
         return answer(q.gemini === 'slow' ? 60000 : 900, () => ({
           text: 'Hier sind drei Tipps für heute Abend:\n\n- **Dark** (Netflix) – verschachtelte Zeitreise-Serie\n- **Severance** (Apple TV) – Büro-Thriller\n' +
             '- **The Bear** (Disney+) – Küchen-Drama in hohem Tempo\n\nIch habe außerdem das Licht gedimmt.',
@@ -2933,9 +2545,8 @@
     const ok = !!(data && data.current && num(data.current.temperature_2m));
     weatherFailed = !ok;
     if (ok) lastWeather = data;
-    updateWeatherUI(lastWeather);
+    updateWeatherUI();
     if (manual) toast(ok ? 'Wetter aktualisiert' : 'Wetter gerade nicht verfügbar');
-    if (bbKey === 'hero:weather' || itemIdOf(bbKey || '') === WETTER_APP) refreshBillboard();
   }
 
   // Place name comes from the backend (WEATHER_PLACE in its .env), never from this file.
@@ -2955,62 +2566,51 @@
     const cur = lastWeather && lastWeather.current;
     if (!cur || !num(cur.temperature_2m)) return 'cloud';
     const icon = (WMO_MAP[cur.weather_code] || ['cloud'])[0];
-    if (skyNow() !== 'night') return icon;
+    if (!isNight()) return icon;
     return icon === 'sun' || cur.weather_code === 1 ? 'night' : icon === 'partly' ? 'nightcloud' : icon;
   }
 
-  function updateWeatherUI(data) {
-    const cur = data && data.current;
-    const iconEl = $('w-icon');
-    let icon = 'cloud', title = '–°', sub = weatherFailed ? 'nicht verfügbar' : (placeName() || 'Wetter');
-    if (cur && num(cur.temperature_2m)) {
-      const desc = (WMO_MAP[cur.weather_code] || ['', 'Bewölkt'])[1];
-      icon = weatherIcon();
-      title = deg(cur.temperature_2m);
-      const rain = at(data.daily && data.daily.precipitation_probability_max, 0);
-      sub = desc + (rain >= 30 ? ' · ' + Math.round(rain) + ' % Regen' : '');
+  function updateWeatherUI() {
+    const cur = lastWeather && lastWeather.current, el = $('weather');
+    el.textContent = cur && num(cur.temperature_2m) ? deg(cur.temperature_2m) + ' ' + (WMO_MAP[cur.weather_code] || ['', 'Bewölkt'])[1] : 'Wetter';
+    el.classList.toggle('stale', weatherFailed);
+    refreshPanel();
+    for (const u of ui.values()) {                    // the card of the weather page wears the same icon
+      const card = u.type !== 'tiles' && u.strip.cards.find(c => itemIdOf(c.key) === WETTER_APP);
+      if (card) updateCard(card, items.get(WETTER_APP), u.type === 'big');
     }
-    if (iconEl.dataset.icon !== icon) { iconEl.dataset.icon = icon; iconEl.innerHTML = wx(icon); }
-    weatherEl.classList.toggle('stale', weatherFailed);
-    $('w-temp').textContent = title;
-    $('w-sub').textContent = sub;
-    layoutDirty = true;
   }
 
   /* ------------------------------------------------------------------ */
   /* Audio output & WetterOnline                                         */
   /* ------------------------------------------------------------------ */
-  function openWeatherApp() {
-    if (IS_TV) {
-      const el = focusId && itemIdOf(focusId) === WETTER_APP ? els.get(focusId) : null;
-      launchId('com.webos.app.browser', 'WetterOnline', el, { target: wetterOnlineUrl() }, wx(weatherIcon()));
-    } else {
-      window.open(wetterOnlineUrl(), '_blank');
-    }
+  function openWeatherApp(key) {                      // key: the card it was started from
+    if (IS_TV) launchId('com.webos.app.browser', 'WetterOnline', key, { target: wetterOnlineUrl() }, null, svg(weatherIcon()));
+    else window.open(wetterOnlineUrl(), '_blank');
   }
 
-  const openAudioSettings = () => openSettings({ target: 'SoundOut' }, 'Ton-Einstellungen konnten nicht geöffnet werden');
+  const openAudioSettings = () => openSettings({ target: 'SoundOut' }, 'Die Ton-Einstellungen lassen sich nicht öffnen');
 
   const SOUND_OUT = {
-    external_optical: ['speaker', 'Denon AVR', 'Optisch', ''],
-    lgSoundSync: ['speaker', 'Denon AVR', 'Optisch · Sound Sync', ''],   // optical with LG's control protocol
-    external_arc: ['speaker', 'HDMI eARC', 'Digital', ''],
-    tv_speaker: ['speaker', 'TV-Lautsprecher', 'Intern', 'tv-speaker'],
-    tv_speaker_and_external_optical: ['speaker', 'TV + Denon', 'Optisch + intern', '']
+    external_optical: ['AV-Receiver', 'optisch'],
+    lgSoundSync: ['AV-Receiver', 'optisch mit Sound Sync'],   // optical with LG's control protocol
+    external_arc: ['AV-Receiver', 'HDMI eARC'],
+    tv_speaker: ['TV-Lautsprecher', ''],
+    tv_speaker_and_external_optical: ['TV-Lautsprecher und AV-Receiver', 'optisch']
   };
   function updateSoundOutputUI(out) {
-    let [icon, title, sub, cls] = SOUND_OUT[out] || ['speaker', 'Audio', out || 'Ausgabe', ''];
-    if (!SOUND_OUT[out] && out && /bt|bluetooth/.test(out)) { icon = 'headphones'; title = 'Bluetooth'; sub = 'Drahtlos'; }
-    const iconEl = $('audio-icon');
-    if (iconEl.dataset.icon !== icon) { iconEl.dataset.icon = icon; iconEl.innerHTML = svg(icon); }
-    $('audio-title').textContent = title;
-    $('audio-sub').textContent = sub;
-    audioBadgeEl.className = 'pill audio' + (cls ? ' ' + cls : '') + (focusId === 'hero:audio' ? ' focused' : '');
-    layoutDirty = true;
+    const wireless = !SOUND_OUT[out] && /bt|bluetooth/.test(out || ''), el = $('audio');
+    const [name, sub] = SOUND_OUT[out] || (wireless ? ['Bluetooth', ''] : ['Ton', out || '']);
+    el.innerHTML = svg(wireless ? 'headphones' : 'speaker');
+    el.dataset.name = name;
+    el.dataset.sub = sub;
+    el.setAttribute('aria-label', 'Ton: ' + name);
+    refreshPanel();
   }
 
   function initSoundOutput() {
-    if (!IS_TV) { updateSoundOutputUI('external_optical'); return; }
+    updateSoundOutputUI(IS_TV ? '' : 'external_optical');
+    if (!IS_TV) return;
     luna('luna://com.webos.service.audio/getSoundOutput', {}).then(res => {
       if (res && res.soundOutput) updateSoundOutputUI(res.soundOutput);
     }).catch(() => {});
@@ -3020,7 +2620,7 @@
   }
 
   /* ------------------------------------------------------------------ */
-  /* Gemini assistant: remote only (tiles + follow-up suggestions)      */
+  /* Gemini assistant: remote only (topics and follow-up questions)     */
   /* ------------------------------------------------------------------ */
   let geminiModalOpen = false;
   let gmHistory = [];          // [{role: 'user'|'model', text}] - kept until the popup closes
@@ -3030,7 +2630,6 @@
   const geminiChatEl = $('gemini-chat');
   const geminiChipsEl = $('gemini-chips');
   const geminiCloseBtn = $('gemini-close-btn');
-  const geminiBackdropEl = $('gemini-backdrop');
 
   const STREAMING = ['netflix', 'amazon', 'com.disney.disneyplus-prod', 'com.apple.appletv', 'com.skygo.app.de.q',
     'joyn', 'com.netrtl.tvnow', 'de.telekom.magentatv', 'ard.mediathek', 'youtube.leanback.v4'];
@@ -3063,24 +2662,24 @@
 
   // Topic rows. prompt() runs on click, so it uses the current apps / weather / time.
   const GM_TOPICS = [
-    { label: 'Film-Tipps', icon: 'film', items: [
-      { ico: 'moon', text: 'Was schaue ich heute?', prompt: () => 'Es ist ' + timeOfDay() + '. Empfiehl mir 3 Filme oder Serien für heute, die es auf meinen Diensten gibt: ' + streamingApps() + '. Nenne bei jedem den Dienst.' },
-      { ico: 'news', text: 'Neue Serien', prompt: () => 'Welche neuen oder gerade beliebten Serien lohnen sich auf ' + streamingApps() + '? 3 Tipps mit Dienst und je einem Satz Begründung.' },
-      { ico: 'film', text: 'Spannender Film', prompt: () => 'Empfiehl mir 3 spannende Filme (Thriller oder Action) auf ' + streamingApps() + '. Nenne jeweils den Dienst.' },
-      { ico: 'smile', text: 'Was Leichtes', prompt: () => 'Ich will abschalten: 3 lustige oder entspannte Filme oder Serien auf ' + streamingApps() + ', mit Dienst.' },
-      { ico: 'globe', text: 'Dokus', prompt: () => 'Empfiehl mir 3 sehenswerte Dokumentationen auf ' + streamingApps() + ', mit Dienst.' }
+    { label: 'Filme und Serien', items: [
+      { text: 'Was schaue ich heute?', prompt: () => 'Es ist ' + timeOfDay() + '. Empfiehl mir 3 Filme oder Serien für heute, die es auf meinen Diensten gibt: ' + streamingApps() + '. Nenne bei jedem den Dienst.' },
+      { text: 'Neue Serien', prompt: () => 'Welche neuen oder gerade beliebten Serien lohnen sich auf ' + streamingApps() + '? 3 Tipps mit Dienst und je einem Satz Begründung.' },
+      { text: 'Spannender Film', prompt: () => 'Empfiehl mir 3 spannende Filme (Thriller oder Action) auf ' + streamingApps() + '. Nenne jeweils den Dienst.' },
+      { text: 'Was Leichtes', prompt: () => 'Ich will abschalten: 3 lustige oder entspannte Filme oder Serien auf ' + streamingApps() + ', mit Dienst.' },
+      { text: 'Dokus', prompt: () => 'Empfiehl mir 3 sehenswerte Dokumentationen auf ' + streamingApps() + ', mit Dienst.' }
     ] },
-    { label: 'Wetter & Tag', icon: 'partly', items: [
-      { ico: 'shirt', text: 'Was ziehe ich an?', prompt: () => weatherContext() + ' Was soll ich heute anziehen? Kurz und konkret.' },
-      { ico: 'walk', text: 'Lohnt sich rausgehen?', prompt: () => weatherContext() + ' Es ist ' + timeOfDay() + '. Lohnt sich jetzt ein Spaziergang oder eher später? Kurz.' },
-      { ico: 'calendar', text: 'Heute & morgen', prompt: () => weatherContext() + ' Fasse das Wetter für heute und morgen kurz und anschaulich zusammen.' },
-      { ico: 'spark', text: 'Idee für den Abend', prompt: () => weatherContext() + ' Es ist ' + timeOfDay() + '. Schlag mir 3 Ideen für den Abend vor, passend zum Wetter.' }
+    { label: 'Wetter und Tag', items: [
+      { text: 'Was ziehe ich an?', prompt: () => weatherContext() + ' Was soll ich heute anziehen? Kurz und konkret.' },
+      { text: 'Lohnt sich rausgehen?', prompt: () => weatherContext() + ' Es ist ' + timeOfDay() + '. Lohnt sich jetzt ein Spaziergang oder eher später? Kurz.' },
+      { text: 'Heute und morgen', prompt: () => weatherContext() + ' Fasse das Wetter für heute und morgen kurz und anschaulich zusammen.' },
+      { text: 'Idee für den Abend', prompt: () => weatherContext() + ' Es ist ' + timeOfDay() + '. Schlag mir 3 Ideen für den Abend vor, passend zum Wetter.' }
     ] },
-    { label: 'Wissen & Rezepte', icon: 'bulb', items: [
-      { ico: 'dice', text: 'Fakt des Tages', prompt: () => 'Erzähle mir einen verblüffenden, wenig bekannten Fakt. Kurz und spannend erklärt.' },
-      { ico: 'pan', text: 'Schnelles Rezept', prompt: () => 'Schlage ein raffiniertes Abendessen vor, das in unter 20 Minuten fertig ist. Zutaten und Schritte kurz.' },
-      { ico: 'bulb', text: 'Erklär mir was', prompt: () => 'Erkläre mir ein spannendes Thema aus Wissenschaft oder Technik in 5 Sätzen, so dass es jeder versteht.' },
-      { ico: 'brain', text: 'Quizfrage', prompt: () => 'Stell mir eine knifflige Quizfrage mit 3 Antwortmöglichkeiten (A, B, C). Verrate die Lösung noch nicht.' }
+    { label: 'Wissen und Rezepte', items: [
+      { text: 'Fakt des Tages', prompt: () => 'Erzähle mir einen verblüffenden, wenig bekannten Fakt. Kurz und spannend erklärt.' },
+      { text: 'Schnelles Rezept', prompt: () => 'Schlage ein raffiniertes Abendessen vor, das in unter 20 Minuten fertig ist. Zutaten und Schritte kurz.' },
+      { text: 'Erklär mir was', prompt: () => 'Erkläre mir ein spannendes Thema aus Wissenschaft oder Technik in 5 Sätzen, so dass es jeder versteht.' },
+      { text: 'Quizfrage', prompt: () => 'Stell mir eine knifflige Quizfrage mit 3 Antwortmöglichkeiten (A, B, C). Verrate die Lösung noch nicht.' }
     ] }
   ];
 
@@ -3108,49 +2707,40 @@
     return html;
   }
 
-  function chip(ico, text, cls, onClick) {
-    const b = document.createElement('button');
-    b.className = 'gm-chip' + (cls ? ' ' + cls : '');
+  function chip(text, onClick) {
+    const b = h('button', 'gm-chip', text);
     b.tabIndex = -1;
-    b.innerHTML = (ico ? '<span class="gm-ico">' + svg(ico) + '</span>' : '') + '<span class="gm-chip-text">' + esc(text) + '</span>';
     b.addEventListener('click', onClick);
     return b;
   }
 
-  function row(label, chips, icon) {
-    const r = document.createElement('div');
-    r.className = 'gm-row';
-    const l = document.createElement('div');
-    l.className = 'gm-row-label';
-    if (icon) l.innerHTML = '<span class="gm-row-ico">' + svg(icon) + '</span>';
-    l.appendChild(document.createTextNode(label || ''));
-    r.appendChild(l);
-    chips.forEach(c => r.appendChild(c));
-    return r;
+  function chipRow(label, chips) {
+    const r = h('div', 'gm-row');
+    if (label) r.appendChild(h('div', 'gm-row-label', label));
+    const line = r.appendChild(h('div', 'gm-row-chips'));
+    chips.forEach(c => line.appendChild(c));
+    geminiChipsEl.appendChild(r);
   }
 
   function showTopicChips() {
-    geminiChipsEl.innerHTML = '';
-    for (const t of GM_TOPICS) {
-      geminiChipsEl.appendChild(row(t.label, t.items.map(it => chip(it.ico, it.text, '', () => askGemini(it.prompt(), it.text))), t.icon));
-    }
+    geminiChipsEl.textContent = '';
+    for (const t of GM_TOPICS) chipRow(t.label, t.items.map(it => chip(it.text, () => askGemini(it.prompt(), it.text))));
   }
 
   // after an answer: follow-up questions; after a failure: try the same question again
   function showFollowUps(suggestions, retry) {
-    geminiChipsEl.innerHTML = '';
-    const sug = (suggestions || []).filter(x => typeof x === 'string' && x.trim()).slice(0, 4)
-      .map(x => chip('reply', x, 'gm-suggest', () => askGemini(x, x)));
-    if (sug.length) geminiChipsEl.appendChild(row('Nachfragen', sug, 'reply'));
+    geminiChipsEl.textContent = '';
+    const sug = (suggestions || []).filter(x => typeof x === 'string' && x.trim()).slice(0, 4).map(x => chip(x, () => askGemini(x, x)));
+    if (sug.length) chipRow('Nachfragen', sug);
     const more = [];
-    if (retry) more.push(chip('refresh', 'Erneut versuchen', 'gm-suggest', () => askGemini(retry.prompt, retry.label, true)));
-    else if (gmHistory.length) more.push(chip('refresh', 'Andere Vorschläge', 'gm-ghost', () => askGemini('Bitte gib mir andere, neue Vorschläge dazu.', 'Andere Vorschläge')));
-    more.push(chip('spark', 'Neues Thema', 'gm-ghost', resetGeminiChat));
-    geminiChipsEl.appendChild(row('', more));
+    if (retry) more.push(chip('Erneut versuchen', () => askGemini(retry.prompt, retry.label)));
+    else if (gmHistory.length) more.push(chip('Andere Vorschläge', () => askGemini('Bitte gib mir andere, neue Vorschläge dazu.', 'Andere Vorschläge')));
+    more.push(chip('Neues Thema', resetGeminiChat));
+    chipRow('', more);
   }
 
   function gmFocusables() {
-    return [...geminiChipsEl.querySelectorAll('.gm-chip')].filter(b => !b.disabled);
+    return [...geminiChipsEl.querySelectorAll('.gm-chip')];
   }
 
   function focusFirstChip() {
@@ -3158,24 +2748,34 @@
     if (first) first.focus();
   }
 
+  // An answer longer than the screen is read first: down moves it on and only then goes to the follow-up questions.
+  const GM_STEP = 270;             // six lines
+  let gmTo = 0;                    // where the answer is scrolled to
+  const gmMost = () => geminiChatEl.scrollHeight - geminiChatEl.clientHeight;
+  const gmBelow = () => gmMost() - gmTo > 4;
+  function gmAt(y) { gmTo = y; geminiModalEl.classList.toggle('gm-scrolled', y > 0); }
+  function gmScroll(by) {
+    gmAt(Math.max(0, Math.min(gmMost(), gmTo + by)));
+    geminiChatEl.scrollTo({ top: gmTo, behavior: 'smooth' });
+  }
+  geminiChatEl.addEventListener('scrollend', () => gmAt(geminiChatEl.scrollTop));      // the wheel scrolls it too
+
   function resetGeminiChat() {
     gmReq++;
     gmHistory = [];
     gmBusy = false;
     geminiModalEl.classList.add('gm-start');
-    geminiChatEl.innerHTML = '<div class="gm-hello"><span class="gm-hello-mark">' + GEMINI_ICON + '</span>' +
-      '<h1>Worauf hast du Lust?</h1>' +
-      '<p>Wähle ein Thema – danach schlage ich passende Nachfragen vor.</p></div>';
+    geminiChatEl.textContent = '';
+    gmAt(0);
     showTopicChips();
     focusFirstChip();
   }
 
   function openGeminiModal() {
     if (geminiModalOpen) return;
-    // a long OK on the pill opens Gemini while OK is still down; its key-up goes to Gemini, so the
+    // a long OK on the entry in the top bar opens Gemini while OK is still down; its key-up goes to Gemini, so the
     // hub's OK state must not wait for it (it stayed "held" and swallowed every arrow key afterwards)
     okDown = false; okLong = false; clearTimeout(okTimer); pressed(false);
-    stage.show(SPARK, true);
     geminiModalOpen = true;
     document.body.classList.add('gemini-open');
     geminiModalEl.style.display = 'flex';
@@ -3192,7 +2792,6 @@
     geminiModalEl.classList.remove('gm-in');
     geminiModalEl.style.display = 'none';
     document.body.classList.remove('gemini-open');
-    refreshBillboard();
     if (document.activeElement && document.activeElement !== document.body && geminiModalEl.contains(document.activeElement)) document.activeElement.blur();
   }
 
@@ -3215,94 +2814,70 @@
   }
   const actionFailed = r => !!r && typeof r === 'object' && (r.success === false || r.status === 'error' || (!!r.error && r.success !== true));
 
-  async function askGemini(promptText, label, isRetry) {
+  async function askGemini(promptText, label) {
     if (!promptText || gmBusy) return;
     gmBusy = true;
     const req = ++gmReq;
     geminiModalEl.classList.remove('gm-start');
-    if (!gmHistory.length && !isRetry) geminiChatEl.innerHTML = '';
-    if (isRetry) { const last = geminiChatEl.lastElementChild; if (last && last.classList.contains('gm-err')) last.remove(); }
-    let q = null;
-    if (!isRetry) {
-      q = document.createElement('div');
-      q.className = 'gm-q';
-      q.textContent = label || promptText;
-      geminiChatEl.appendChild(q);
-    }
-    const thinking = document.createElement('div');
-    thinking.className = 'gm-thinking';
-    thinking.innerHTML = '<span></span><span></span><span></span>';
-    geminiChatEl.appendChild(thinking);
-    if (q) q.scrollIntoView({ block: 'start' });
-    gmFocusables().forEach(b => { b.disabled = true; });
+    // every question gets the whole screen; what was said before stays in gmHistory
+    geminiChatEl.textContent = '';
+    gmAt(0);
+    geminiChatEl.appendChild(h('div', 'gm-q', label || promptText));
+    const thinking = geminiChatEl.appendChild(h('div', 'gm-thinking', 'Einen Moment'));
+    geminiChipsEl.textContent = '';
 
     let data = null, failed = '';
     try {
-      // a bounded wait: a hanging backend used to leave the dots spinning and every chip disabled for good
+      // a bounded wait: a hanging backend must not leave the question open for good
       data = await api('/api/command', { prompt: promptText, history: gmHistory }, 45000);
       if (!data || typeof data !== 'object') failed = 'Keine Antwort erhalten.';
       else if (typeof data.text !== 'string' && data.error) failed = String(data.error);
     } catch (e) {
-      failed = e && e.name === 'AbortError' ? 'Gemini hat zu lange gebraucht. Versuch es noch einmal.' : 'Der Gemini-Dienst auf dem TV ist gerade nicht erreichbar.';
+      failed = e && e.name === 'AbortError' ? 'Gemini hat zu lange gebraucht. Versuch es noch einmal.' : 'Der Gemini-Dienst auf dem Fernseher ist gerade nicht erreichbar.';
     }
     if (req !== gmReq) return;                 // popup closed or reset meanwhile
     gmBusy = false;
     thinking.remove();
 
-    const a = document.createElement('div');
-    a.className = 'gm-a' + (failed ? ' gm-err' : '');
-    a.innerHTML = '<span class="gm-a-mark">' + (failed ? svg('close') : GEMINI_ICON) + '</span>';
-    const body = document.createElement('div');
-    body.className = 'gm-a-body';
-    a.appendChild(body);
-    if (failed) {
-      body.textContent = failed;
-    } else {
-      body.innerHTML = renderAnswer(data.text || 'Keine Antwort erhalten.');
+    const a = h('div', 'gm-a' + (failed ? ' gm-err' : ''));
+    if (failed) a.textContent = failed;
+    else {
+      a.innerHTML = renderAnswer(data.text || 'Keine Antwort erhalten.');
       const acts = Array.isArray(data.actions) ? data.actions.filter(x => x && x.tool) : [];
-      if (acts.length) {
-        const box = document.createElement('div');
-        box.className = 'gm-acts';
-        acts.forEach(x => {
-          const bad = actionFailed(x.result);
-          const t = document.createElement('span');
-          t.className = 'gm-act' + (bad ? ' bad' : '');
-          t.innerHTML = svg(bad ? 'close' : 'check');
-          t.appendChild(document.createTextNode(actionLabel(x)));
-          box.appendChild(t);
-        });
-        body.appendChild(box);
+      for (const x of acts) {
+        const bad = actionFailed(x.result), line = h('div', 'gm-act' + (bad ? ' bad' : ''));
+        line.innerHTML = svg(bad ? 'close' : 'check');
+        line.appendChild(document.createTextNode(actionLabel(x)));
+        a.appendChild(line);
       }
       gmHistory.push({ role: 'user', text: promptText }, { role: 'model', text: data.text || '' });
       if (acts.some(x => /smart|screen/.test(String(x.tool)))) setTimeout(fetchSmartDevices, 1200);
     }
     geminiChatEl.appendChild(a);
-    (q || a).scrollIntoView({ block: 'start' });
     showFollowUps(failed ? [] : data.suggestions, failed ? { prompt: promptText, label } : null);
-    focusFirstChip();
+    if (!gmBelow()) focusFirstChip();
   }
 
-  // D-pad inside the popup: left/right within a row, up/down to the nearest chip of the next row;
-  // beyond the top/bottom row, up/down scrolls the answer instead.
+  // D-pad inside the popup: left/right within a row, up/down to the nearest chip of the next row.
+  // Up from the first row goes back into an answer that was scrolled.
   function geminiKey(k) {
-    const chips = gmFocusables();
-    if (!chips.length) {
-      if (k === KEY.UP) geminiChatEl.scrollTop -= 260;
-      if (k === KEY.DOWN) geminiChatEl.scrollTop += 260;
+    const chips = gmFocusables(), cur = document.activeElement;
+    if (!chips.includes(cur)) {                // nothing has the focus: the answer is being read
+      if (k === KEY.UP) gmScroll(-GM_STEP);
+      else if (k === KEY.DOWN && gmBelow()) gmScroll(GM_STEP);
+      else focusFirstChip();
       return;
     }
-    const cur = document.activeElement;
-    if (!chips.includes(cur)) { chips[0].focus(); return; }
     const rows = [...geminiChipsEl.querySelectorAll('.gm-row')]
-      .map(r => [...r.querySelectorAll('.gm-chip')].filter(b => !b.disabled)).filter(r => r.length);
+      .map(r => [...r.querySelectorAll('.gm-chip')]).filter(r => r.length);
     const ri = rows.findIndex(r => r.includes(cur));
     const ci = rows[ri].indexOf(cur);
     if (k === KEY.LEFT && ci > 0) rows[ri][ci - 1].focus();
     else if (k === KEY.RIGHT && ci < rows[ri].length - 1) rows[ri][ci + 1].focus();
     else if (k === KEY.UP || k === KEY.DOWN) {
       const ti = ri + (k === KEY.UP ? -1 : 1);
-      if (ti < 0) { geminiChatEl.scrollTop -= 260; return; }
-      if (ti >= rows.length) { geminiChatEl.scrollTop += 260; return; }
+      if (ti < 0) { if (gmTo > 0) { cur.blur(); gmScroll(-GM_STEP); } return; }
+      if (ti >= rows.length) return;
       const x = cur.getBoundingClientRect().left + cur.offsetWidth / 2;
       let best = rows[ti][0], bd = Infinity;
       for (const b of rows[ti]) {
@@ -3315,7 +2890,6 @@
 
   function initGeminiUI() {
     if (geminiCloseBtn) geminiCloseBtn.addEventListener('click', closeGeminiModal);
-    if (geminiBackdropEl) geminiBackdropEl.addEventListener('click', closeGeminiModal);
   }
 
   // Launch parameters: launcherd.py starts us with {gemini: 'open'|'toggle'} for the mic button
@@ -3339,48 +2913,39 @@
   async function start() {
     activateApp();
     tick();
-    $('g-icon').innerHTML = GEMINI_ICON;
-    $('gm-spark').innerHTML = GEMINI_ICON;
-    $('gm-mic').innerHTML = svg('mic');
     geminiCloseBtn.innerHTML = svg('close');
-    for (const [id, el] of PILLS) { el.dataset.id = id; el.dataset.key = id; els.set(id, el); bindPointer(el); }
+    for (const [id, el] of BAR) { el.dataset.key = id; bindPointer(el); }
     initGeminiUI();
     initSoundOutput();
     updateWeatherUI(null);
     fetchWeather();
     fetchSmartDevices();
-    const song = fetchAmbient();
+    const song = fetchAmbient(), titles = fetchTitles();
 
     try {
       await loadApps();
-      // if a song plays, the first picture is already in its colours
-      await Promise.race([song, new Promise(resolve => setTimeout(resolve, 600))]);
+      // The first picture belongs to the first sight. If the backend is not there yet, the plain cards come first.
+      const soon = sleep(900);
+      await Promise.race([Promise.all([song, titles]), soon]);
       render();
+      const first = cardOf(focusId);
+      while (first && !first.shown && painting && performance.now() < 2500) await Promise.race([sleep(30), painting]);
     } catch (e) {
       console.error('start failed', e);
     } finally {
-      // two frames: the first paint shows the hidden state, then the sections rise in
       requestAnimationFrame(() => requestAnimationFrame(() => document.body.classList.remove('booting')));
-      setTimeout(() => {              // from now on rows only fade when they slide under the billboard
-        revealed = true;
-        for (const el of document.querySelectorAll('.row.reveal')) el.classList.remove('reveal');
-      }, 1500);
     }
     handleGeminiParam(launchParams(null));    // first start via the mic button (app was not running)
     lunaSubscribe('luna://com.webos.service.eim/getAllInputStatus', {}, msg => {
       if (Array.isArray(msg.devices)) { state.devices = msg.devices; requestRender(); }
     });
     refreshData(false);
-    setInterval(() => { if (!document.hidden) loadApps().then(changed => { if (changed) requestRender(); }); }, 60000);
-    setInterval(() => { if (!document.hidden) { fetchSmartDevices(); fetchAmbient(); } }, 20000);
-    setInterval(() => { if (!document.hidden && ambientHot()) fetchAmbient(); }, 4000);   // tile focused or its menu open
-    setInterval(() => { if (!document.hidden) fetchWeather(); }, 600000);
-    window.addEventListener('resize', () => { layoutDirty = true; });
-    if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => {
-      layoutDirty = true;
-      titleSizes.clear();            // measured with the fallback font
-      refreshBillboard();
-    });
+    const every = (ms, what) => setInterval(() => { if (!document.hidden) what(); }, ms);
+    every(60000, () => { loadApps().then(changed => { if (changed) requestRender(); }); if (!titlesAt) fetchTitles(); });
+    every(20000, () => { fetchSmartDevices(); fetchAmbient(); });
+    every(4000, () => { if (ambientHot()) fetchAmbient(); });      // tile or card in focus, or the menu open
+    every(600000, fetchWeather);
+    every(1800000, fetchTitles);
   }
 
   // whatever goes wrong, never leave the screen faded out or blank
@@ -3389,8 +2954,8 @@
   window.addEventListener('unhandledrejection', unstick);
 
   // Frame times while the focus moves. Taken once after the start (the first ~20 key presses) and on request
-  // (__launcher.resetFrames(), then navigate, then __launcher.frames). If the TV cannot keep up at all, the large
-  // fades go and everything stays quick. Not running all the time: it keeps the main thread busy with every frame.
+  // (__launcher.resetFrames(), then navigate, then __launcher.frames). Not running all the time: it keeps the main
+  // thread busy with every frame.
   const frameTimes = [], METER_FRAMES = 600;
   let meterUntil = 0, meterLast = 0;
   function meter() {
@@ -3400,31 +2965,28 @@
     meterLast = performance.now();
     const step = t => {
       if (t > meterLast) { frameTimes.push(t - meterLast); meterLast = t; }
-      if (performance.now() < meterUntil && !document.hidden && frameTimes.length < METER_FRAMES) { requestAnimationFrame(step); return; }
-      meterLast = 0;
-      if (IS_TV && !stage.lite && frameTimes.length > 300 && frameTimes.filter(d => d > 45).length > frameTimes.length * 0.25) {
-        stage.lite = true;
-        document.body.classList.add('lite');
-        flog('lite: frames too slow');
-      }
+      if (performance.now() < meterUntil && !document.hidden && frameTimes.length < METER_FRAMES) requestAnimationFrame(step); else meterLast = 0;
     };
     requestAnimationFrame(step);
   }
   function frameStats() {
     const l = frameTimes.slice().sort((a, b) => a - b), q = p => (l.length ? Math.round(l[Math.min(l.length - 1, Math.floor(l.length * p))] * 10) / 10 : 0);
-    return { n: l.length, median: q(0.5), p95: q(0.95), worst: q(1), slow: l.filter(d => d > 25).length, picture: stage.times, lite: stage.lite };
+    return { n: l.length, median: q(0.5), p95: q(0.95), worst: q(1), slow: l.filter(d => d > 25).length, picture: pictures.times, worker: pictures.worker };
   }
 
   // for tests and debugging from the web inspector
   window.__launcher = {
-    get focus() { return focusId; }, get focusLog() { return focusLog.slice(); }, get geom() { return JSON.stringify(geom.map(g => ({ top: g.top, xs: g.xs.map(Math.round).join(","), max: g.maxScroll }))); }, get scrollXs() { return [...rowEls].map(([k, re]) => k + "=" + re.scrollX).join(" "); }, get mode() { return mode; }, get recent() { return recentId; },
-    get rows() { return rows.map(r => r.key + ': ' + r.ids.join(', ')); }, get favs() { return favIds.slice(); },
-    get tiles() { return tileIds.slice(); }, get scrollY() { return scrollY; }, get billboard() { return bbKey; },
+    get focus() { return focusId; }, get focusLog() { return focusLog.slice(); }, get mode() { return mode; }, get recent() { return recentId; },
+    get rows() { return rows.map(r => r.key + ': ' + r.ids.join(', ')); }, get favs() { return favIds.slice(); }, get tiles() { return tileIds.slice(); },
+    get open() { const o = {}; for (const [k, u] of ui) if (u.type !== 'tiles') o[k] = u.strip.open; return o; },
+    get scroll() { return { y: page.to, x: Object.fromEntries([...ui].filter(x => x[1].type !== 'tiles').map(([k, u]) => [k, u.strip.offset])) }; },
+    get shown() { return Object.fromEntries([...ui].filter(x => x[1].type !== 'tiles').flatMap(([, u]) => u.strip.cards.map(c => [c.key, c.shown && c.shown.split('|')[1]]))); },
+    rect: rectOf, get painting() { return !!painting; }, get titles() { return shelfOf; },
     setUsage(u) { state.usage = u; render(); }, get prefs() { return clone(prefs); },
     get menu() { return menu ? menu.entries.map(e => e.label) : null; },
     get menuIndex() { return menu ? menu.index : -1; }, get menuTitle() { return menu ? $('menu-title').textContent : null; },
     get gemini() { return geminiModalOpen; }, get okDown() { return okDown; },
-    get picture() { return stage.shown; }, get frames() { return frameStats(); }, resetFrames() { frameTimes.length = 0; }
+    get frames() { return frameStats(); }, resetFrames() { frameTimes.length = 0; }
   };
 
   start();

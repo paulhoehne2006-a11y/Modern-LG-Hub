@@ -13,8 +13,7 @@ SCP="scp -q -o BatchMode=yes -o ConnectTimeout=8"
 # 0. local checks
 sh -n build-ipk.sh
 sh -n boot/99-custom-launcher
-node --check com.custom.launcher/app.js
-node --check com.custom.launcher/stage.js
+for f in com.custom.launcher/*.js; do node --check "$f"; done
 IPK=$(sh build-ipk.sh)
 echo "built $IPK"
 [ -n "$IPK" ] && [ -f "$IPK" ] || { echo "ABORT: build-ipk.sh produced no package"; exit 1; }

@@ -1,4 +1,4 @@
-// Shared by the PC tools (localshot.js, scenes/render.js): find an installed Chromium-like browser, no downloads.
+// For the PC preview (localshot.js): find an installed Chromium-like browser, no downloads.
 'use strict';
 const fs = require('fs');
 const os = require('os');

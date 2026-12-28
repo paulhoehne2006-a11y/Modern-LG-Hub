@@ -39,9 +39,11 @@ jobs:
           node-version: "22"
       - name: node --check
         run: |
-          for f in custom-launcher/com.custom.launcher/*.js custom-launcher/tools/*.js custom-launcher/tools/scenes/*.js; do
+          for f in custom-launcher/com.custom.launcher/*.js custom-launcher/tools/*.js; do
             node --check "$f"
           done
+      - name: launcher unit tests
+        run: node --test tests/*.js
       - name: sh -n / bash -n
         run: |
           for f in custom-launcher/boot/99-custom-launcher custom-launcher/build-ipk.sh \
