@@ -213,6 +213,14 @@ test('finished pages stay ready until the memory for them is used up; the one on
   assert.strictEqual(shelf.get('a').name, 'a');
 });
 
+test('a logo or an icon never goes to make room for a page: that would free next to nothing', () => {
+  const gone = [], shelf = createShelf(1000, v => gone.push(v.name)), page = (name, size) => ({ name, size });
+  shelf.put('logo', page('logo', 5));
+  for (const name of ['a', 'b', 'c', 'd', 'e']) shelf.put(name, page(name, 400));
+  assert.deepStrictEqual(gone, ['a', 'b', 'c']);
+  assert.strictEqual(shelf.get('logo').name, 'logo');
+});
+
 const tick = () => new Promise(resolve => setImmediate(resolve));
 function workshop() {                                           // paints a page whenever `finish` is called
   const log = [];

@@ -417,6 +417,7 @@
   }
 
   /* ---------- finished pages, the ones used last ---------- */
+  // Small things, a logo or an icon, stay for good: there are only as many as there are apps.
   function createShelf(limit, drop) {            // limit: bytes; pages: { size }
     const pages = new Map();
     let kept = null;
@@ -429,7 +430,7 @@
         pages.set(key, page);
         let used = 0;
         for (const p of pages.values()) used += p.size;
-        for (const k of [...pages.keys()]) { if (used <= limit) break; if (k !== kept && k !== key) { used -= pages.get(k).size; out(k); } }
+        for (const k of [...pages.keys()]) { if (used <= limit) break; const { size } = pages.get(k); if (k !== kept && k !== key && size > limit / 100) { used -= size; out(k); } }
       },
       keep(key) { kept = key; },                 // on screen
       clear() { for (const k of [...pages.keys()]) if (k !== kept) out(k); }
@@ -487,7 +488,7 @@
 
   const FADE = { duration: 560, easing: 'cubic-bezier(.22, .7, .2, 1)' };
   const DRIFT = 26, SWELL = 1.03;                // px the new page glides while it fades in, from where the focus went. It starts larger by enough to cover the screen all the way
-  const MEMORY = 64e6;                           // finished pages kept ready: 7 pictures or 30 plain lights
+  const MEMORY = 64e6;                           // finished pages kept ready: 7 pictures or 30 plain lights (at one pixel per CSS pixel)
 
   // host: the element behind everything. px: pixels per CSS pixel.
   function createStage(host, px) {
@@ -538,7 +539,7 @@
     }
     const free = page => { for (const c of [page.canvas, page.cover, page.letters]) if (c && !c.isConnected) { c.width = 1; c.height = 1; } };
 
-    const shelf = createShelf(MEMORY, free);
+    const shelf = createShelf(MEMORY * px * px, free);
     // job: { key, picture | cover | sources | icon, ... }, pictures as URLs
     async function make(job) {
       const old = shelf.get(job.key);

@@ -50,6 +50,7 @@
   // costs frames). Its page is painted ahead: PREP_MS after the last key, so a held key (every ~110 ms) paints nothing.
   const BB_REST_MS = 230, PREP_MS = 120;
   const WAIT_MS = 900;             // a picture that takes longer: the app's own page comes first, the picture later
+  const MARK_MS = 300;             // and this much longer for the icon or logo that belongs to it
   const NEXT_MS = 9000;            // an app with several titles shows the next one after this long
   const LETTERS = { w: 640, h: 140, area: 50000 };                 // room for the lettering of a title
   const OBJECT = { x: 1590, y: 326 };                              // where the icon, the lamp, the cover stands (its middle)
@@ -1080,7 +1081,7 @@
     bbSeq++;                       // a change that was under way is outdated
     bbBusy = false;
     if (key === bbKey && bbShown) { rest(billboardInfo(key)); return; }
-    prepTimer = setTimeout(() => { const info = focusId === key && billboardInfo(key); if (info) { stage.page(info.job); if (info.badge) stage.page(markJob(info)); } }, PREP_MS);
+    prepTimer = setTimeout(() => { const info = focusId === key && billboardInfo(key); if (info) { if (info.badge) stage.page(markJob(info)); stage.page(info.job); } }, PREP_MS);
     bbTimer = setTimeout(() => showBillboard(key, true), BB_REST_MS);
   }
 
@@ -1338,8 +1339,11 @@
     let info = null;
     for (let i = 0; i < 5; i++) {
       info = billboardInfo(key);
-      const [page] = await Promise.all([info.job, info.badge && markJob(info)].map(job => job && Promise.race([stage.page(job), tooLong])));
-      if (page && page !== 'late') return { info, page };
+      const mark = info.badge && stage.page(markJob(info)), page = await Promise.race([stage.page(info.job), tooLong]);
+      if (page && page !== 'late') {
+        if (mark) await Promise.race([mark, sleep(MARK_MS)]);
+        return { info, page };
+      }
       if (page !== null || !info.url) break;
       broken.set(info.url, Date.now());
     }
@@ -1386,7 +1390,8 @@
     bbBusy = false;
     if (now && !fresh) { refreshBillboard(); return; }
     rest(info);
-    if (got.late) stage.page(got.late).then(page => { if (page && bbKey === key) refreshBillboard(); });
+    const mark = info.badge && markJob(info);
+    for (const late of [got.late, mark && !stage.ready(mark.key) && mark]) if (late) stage.page(late).then(made => { if (made && bbKey === key) refreshBillboard(); });
   }
 
   // the same card with fresh data; does nothing while the billboard is changing anyway or a slider paints the lamp
