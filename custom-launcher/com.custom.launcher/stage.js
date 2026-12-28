@@ -1,0 +1,484 @@
+/* The page behind everything. It belongs to whatever is focused: the still of a film or a photo with soft edges, or the
+ * light of an icon, a cover, a lamp in its real colour. That light reaches over the whole page, down to the rows.
+ *
+ * Every page is painted once, in a worker, as one finished opaque picture. So nothing has to be blended, scaled or
+ * masked while the cards move, and text, picture and colour can change in the same moment: the page is there before it
+ * is needed. Pages that were on screen, and the ones next to them, stay ready.
+ *
+ *   light    a coarse grid (96x54, linear light), enlarged smoothly. Noise below one step hides the bands an OLED
+ *            shows in dark gradients
+ *   colour   the main hue of the picture. Where it gets dark, warm colours sink into red and cold ones into blue:
+ *            a dark orange would be brown, a dark yellow olive
+ */
+(root => {
+  'use strict';
+
+  /* ---------- runs in the worker (as source text) or, should there be none, in the page ---------- */
+  function createPainter() {
+    const W = 1920, H = 1080, GW = 96, GH = 54, CELL = W / GW, SMALL = { w: 64, h: 36 };
+    const TEXT_END = 860;                        // the billboard writes up to here
+    const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+    const smooth = (a, b, v) => { const t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+    const smoother = t => { t = clamp(t, 0, 1); return t * t * t * (t * (6 * t - 15) + 10); };
+    const canvas = (w, h) => (typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(w, h) : Object.assign(document.createElement('canvas'), { width: w, height: h }));
+
+    /* ---- where a picture lies ---- */
+    // Flush right, and so that what matters in it (focus: 0..1 of its size) stands between the top bar and the rows.
+    function place(w, h, focus) {
+      const fy = focus ? focus[1] : 0.4, high = w / h > 1.9 ? 630 : 690, wide = high * w / h;
+      return { x: W - wide, y: Math.round(clamp(262 - fy * high, -70, 110)), w: wide, h: high };
+    }
+    // how much of the picture shows at a point of the page: soft towards the text and towards the rows
+    const fadeX = at => { const from = Math.max(at.x, TEXT_END - 300); return [from, from + 762]; };
+    const fadeY = at => [300, at.y + at.h];
+    function opacityAt(x, y, at) {
+      const [x0, x1] = fadeX(at), [y0, y1] = fadeY(at);
+      return smoother((x - x0) / (x1 - x0)) * (1 - smoother((y - y0) / (y1 - y0)));
+    }
+
+    /* ---- colour ---- */
+    // how bright a colour (linear light) looks: blue and red count for more than their luminance
+    const seen = (r, g, b) => 0.4 * Math.max(r, g, b) + 0.6 * (0.2126 * r + 0.7152 * g + 0.0722 * b);
+
+    function hueSat(r, g, b) {                   // 0..255 -> hue in degrees, saturation (HSL) 0..1
+      const max = Math.max(r, g, b), min = Math.min(r, g, b), c = max - min, sum = max + min;
+      if (!c) return [0, 0];
+      const h = max === r ? (g - b) / c + 6 : max === g ? (b - r) / c + 2 : (r - g) / c + 4;
+      return [(h % 6) * 60, c / Math.max(1, sum > 255 ? 510 - sum : sum)];
+    }
+    function pure(h, s) {                        // hue and saturation at medium lightness, as linear light with seen() = 1
+      const f = n => { const k = (n + h / 30) % 12; return Math.pow(0.5 - s * 0.5 * Math.max(-1, Math.min(k - 3, 9 - k, 1)), 2.2); };
+      const c = [f(0), f(8), f(4)], v = seen(c[0], c[1], c[2]);
+      return c.map(x => x / v);
+    }
+
+    // hue where the light is, and hue where it fades: [hue of the picture, lit, deep]
+    const HUES = [[0, 0, -12], [20, 20, 4], [34, 34, 11], [60, 44, 24], [70, 55, 30], [70.01, 55, 112], [80, 66, 118], [100, 100, 130], [120, 120, 142],
+      [150, 150, 165], [180, 180, 198], [200, 200, 216], [220, 220, 232], [240, 240, 246], [260, 260, 262], [280, 280, 270], [300, 300, 282], [320, 320, 300], [340, 340, 322], [360, 360, 348]];
+    // rgb: any brightness. vivid: 0..1, how colourful the whole picture is. gain: a grey room would only lift the black
+    // of the screen, so it gets less light.
+    function shades(rgb, vivid) {
+      const [h, s0] = hueSat(rgb[0], rgb[1], rgb[2]), s = 0.94 * smooth(0, 0.72, s0) * (vivid == null ? 1 : 0.45 + 0.55 * vivid);
+      let i = 1;
+      while (h > HUES[i][0]) i++;
+      const a = HUES[i - 1], b = HUES[i], t = (h - a[0]) / (b[0] - a[0]), at = k => (a[k] + (b[k] - a[k]) * t + 360) % 360;
+      return { lit: pure(at(1), s), deep: pure(at(2), s), gain: 0.34 + 0.66 * smooth(0.05, 0.6, s) };
+    }
+
+    const shade = (s, t, q) => s.deep[q] * (1 - t) + s.lit[q] * t;                 // t: 0 deep .. 1 lit
+
+    // the ground of a dialog on this page: dark, in the colour of the room (sRGB)
+    function dialog(rgb, vivid) {
+      const s = shades(rgb, vivid), k = 0.0125;
+      return [0, 1, 2].map(q => Math.round(255 * Math.pow(k * (0.55 + 0.45 * s.gain) * shade(s, 0.35, q), 1 / 2.2)));
+    }
+
+    // The colour a picture gives to the room: its most frequent hue, not the mean of everything, which is brown for most
+    // pictures. data: RGBA. Returns [r, g, b] and, as .vivid, how colourful the picture is (0..1).
+    function roomColour(data) {
+      const N = 24, bins = Array.from({ length: N }, () => [0, 0, 0, 0]), mean = [0, 0, 0], count = data.length / 4;
+      let colour = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        const r = data[i], g = data[i + 1], b = data[i + 2], max = Math.max(r, g, b), c = max - Math.min(r, g, b);
+        mean[0] += r / count; mean[1] += g / count; mean[2] += b / count;
+        if (c < 14) continue;
+        const bin = bins[Math.floor(hueSat(r, g, b)[0] / 360 * N) % N], w = c / 255 * (0.35 + max / 255);
+        colour += w;
+        bin[0] += w; bin[1] += r * w; bin[2] += g * w; bin[3] += b * w;
+      }
+      const vivid = smooth(0.02, 0.24, colour / count);
+      if (!vivid) return Object.assign(mean, { vivid });
+      let base = mean, best = 0;
+      for (let k = 0; k < N; k++) {
+        const near = [bins[(k + N - 1) % N], bins[k], bins[(k + 1) % N]], w = near[0][0] + 1.5 * near[1][0] + near[2][0];
+        if (w > best) { best = w; base = [1, 2, 3].map(j => near.reduce((t, x) => t + x[j], 0) / near.reduce((t, x) => t + x[0], 0)); }
+      }
+      return Object.assign(base, { vivid });
+    }
+
+    /* ---- light on the coarse grid ---- */
+    const falloff = (x, y, cx, cy, rx, ry, p) => 1 / Math.pow(1 + ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2, p);
+    const DARK = 0.0027;                         // the darkest part of a page: not black, it has the colour of the room
+    // How far the light is from its deep shade (0) to its lit one (1) at a brightness. In steps of the eye, so that the
+    // colour turns all the way from the lamp to the dark, not in one ring.
+    const LO = Math.log(0.006), HI = Math.log(0.24);
+    const glow = level => smooth(LO, HI, Math.log(level + 1e-5));
+    function blur(src, r) {                      // box, both ways, edges repeated
+      const out = new Float32Array(src.length), n = 2 * r + 1;
+      const pass = (from, to, len, count, step, next) => {
+        for (let l = 0; l < count; l++) for (let c = 0; c < 3; c++) {
+          const o = l * next + c, at = k => from[o + clamp(k, 0, len - 1) * step];
+          let s = 0;
+          for (let k = -r; k <= r; k++) s += at(k);
+          for (let k = 0; k < len; k++) { to[o + k * step] = s / n; s += at(k + r + 1) - at(k - r); }
+        }
+      };
+      pass(src, out, GW, GH, 3, GW * 3);
+      const down = new Float32Array(src.length);
+      pass(out, down, GH, GW, GW * 3, 3);
+      return down;
+    }
+
+    const FIELD = {
+      scene: (x, y) => DARK + 0.088 * falloff(x, y, 1640, 250, 620, 390, 1.8) + 0.008 * falloff(x, y, 1560, 900, 760, 380, 1.5),
+      object: (x, y) => DARK + 0.26 * falloff(x, y, 1610, 326, 250, 250, 1.8) + 0.062 * falloff(x, y, 1700, 270, 580, 440, 1.9) + 0.008 * falloff(x, y, 1560, 860, 760, 380, 1.5)
+    };
+
+    // The light of a picture that lies at `at`. data: the picture as SMALL.w x SMALL.h RGBA. Close to the picture the
+    // light has the colours of the part beside it, further away the colour of the room. kind: 'scene' | 'object'.
+    function pictureLight(data, at, kind) {
+      const main = roomColour(data), room = shades(main, kind === 'scene' ? main.vivid : Math.max(0.75, main.vivid)), field = FIELD[kind], w = SMALL.w, h = SMALL.h;
+      let g = new Float32Array(GW * GH * 3);
+      for (let y = 0, j = 0; y < GH; y++) {
+        for (let x = 0; x < GW; x++, j += 3) {
+          const X = (x + 0.5) * CELL, Y = (y + 0.5) * CELL, u = (X - at.x) / at.w, v = (Y - at.y) / at.h, inside = u >= 0 && u < 1 && v >= 0 && v < 1;
+          const i = (Math.floor((inside ? v : Y / H) * h) * w + Math.floor((inside ? u : X / W) * w)) * 4;
+          for (let q = 0; q < 3; q++) g[j + q] = Math.pow(data[i + q] / 255, 2.2);
+        }
+      }
+      for (let i = 0; i < 3; i++) g = blur(g, kind === 'scene' ? 6 : 4);
+      let bright = 0, n = 0;
+      for (let y = 0, j = 0; y < GH; y++) for (let x = 0; x < GW; x++, j += 3) if ((x + 0.5) * CELL > at.x && (y + 0.5) * CELL < at.y + at.h) { bright += seen(g[j], g[j + 1], g[j + 2]); n++; }
+      bright = Math.max(0.004, bright / Math.max(1, n));
+      for (let y = 0, j = 0; y < GH; y++) {
+        for (let x = 0; x < GW; x++, j += 3) {
+          const X = (x + 0.5) * CELL, Y = (y + 0.5) * CELL, level = field(X, Y);
+          const near = 0.8 * smooth(at.x - 200, at.x + at.w * 0.5, X) * (1 - smooth(at.y + at.h * 0.75, at.y + at.h * 1.45, Y));
+          const v = Math.max(1e-4, seen(g[j], g[j + 1], g[j + 2])), grey = 0.2126 * g[j] + 0.7152 * g[j + 1] + 0.0722 * g[j + 2];
+          const swing = 1 + (clamp(v / bright, 0.45, 1.8) - 1) * near;          // light and dark parts of the picture stay noticeable
+          const t = glow(level), dull = 0.55 + 0.45 * smooth(0, 0.35, 1 - Math.min(g[j], g[j + 1], g[j + 2]) / Math.max(1e-4, g[j], g[j + 1], g[j + 2]));      // white and grey only fog the page
+          for (let q = 0; q < 3; q++) {
+            const own = Math.max(0, grey + (g[j + q] - grey) * 1.45) / v * dull;
+            g[j + q] = level * swing * (shade(room, t, q) * room.gain * (1 - near) + own * near);
+          }
+        }
+      }
+      return g;
+    }
+
+    // The light of things that shine: an icon, one lamp or several. sources: [{ x, y, rgb, second, power, spread }]; second
+    // is the other colour of an icon, power 0..1 the brightness of a lamp, spread how far its light reaches (1: a lamp).
+    function colourLight(sources) {
+      const g = new Float32Array(GW * GH * 3), share = 1 / Math.sqrt(sources.length);
+      const all = sources.map(s => ({ x: s.x, y: s.y, main: shades(s.rgb), other: s.second ? shades(s.second) : null, k: (s.power == null ? 1 : s.power) * share, f: s.spread || 1 }));
+      const total = all.reduce((t, s) => t + s.k, 0) || 1;
+      for (let y = 0, j = 0; y < GH; y++) {
+        for (let x = 0; x < GW; x++, j += 3) {
+          const X = (x + 0.5) * CELL, Y = (y + 0.5) * CELL;
+          for (const s of all) {
+            const level = s.k * (0.26 * falloff(X, Y, s.x + 20, s.y, 250 * s.f, 250 * s.f, 1.8) + 0.062 * falloff(X, Y, s.x + 110, s.y - 56, 580 * s.f, 440 * s.f, 1.9) + 0.008 * falloff(X, Y, s.x - 30, s.y + 534, 760, 380, 1.5)) + DARK * (0.35 + 0.65 * Math.min(1, total)) * s.k / total;
+            const side = s.other ? 0.75 * smooth(s.x - 420, s.x + 320, X) * (1 - smooth(60, 640, Y)) : 0, t = glow(level);
+            for (let q = 0; q < 3; q++) g[j + q] += level * (shade(s.main, t, q) * s.main.gain * (1 - side) + (side ? shade(s.other, t, q) * s.other.gain * side : 0));
+          }
+        }
+      }
+      return g;
+    }
+
+    // the grid enlarged to w x h: B-splines, so that no corner or edge of a cell shows, and noise of one step
+    let noise = null;
+    function develop(grid, w, h) {
+      const out = new Uint8ClampedArray(w * h * 4), line = new Float32Array((GW + 4) * 3), tone = new Float32Array(grid.length);
+      for (let i = 0; i < grid.length; i++) tone[i] = Math.pow(Math.max(0, grid[i]), 1 / 2.2) * 255;
+      if (!noise) { noise = new Float32Array(65536); for (let i = 0; i < noise.length; i++) noise[i] = (Math.random() + Math.random() - 1) * 0.9; }
+      const spline = t => { const u = 1 - t; return [u * u * u / 6, (3 * t * t * t - 6 * t * t + 4) / 6, (-3 * t * t * t + 3 * t * t + 3 * t + 1) / 6, t * t * t / 6]; };
+      const first = new Int32Array(w), weight = new Float32Array(w * 4);
+      for (let x = 0; x < w; x++) { const g = (x + 0.5) / w * GW - 0.5, b = Math.floor(g); first[x] = (b + 1) * 3; weight.set(spline(g - b), x * 4); }
+      for (let y = 0, p = 0; y < h; y++) {
+        const g = (y + 0.5) / h * GH - 0.5, b = Math.floor(g), k = spline(g - b), r = [-1, 0, 1, 2].map(d => clamp(b + d, 0, GH - 1) * GW * 3);
+        for (let x = 0; x < GW + 4; x++) {       // one row of the grid with repeated columns: two at the left, two at the right
+          const c = clamp(x - 2, 0, GW - 1) * 3;
+          for (let q = 0; q < 3; q++) line[x * 3 + q] = tone[r[0] + c + q] * k[0] + tone[r[1] + c + q] * k[1] + tone[r[2] + c + q] * k[2] + tone[r[3] + c + q] * k[3];
+        }
+        let n = Math.random() * 65536 | 0;
+        for (let x = 0; x < w; x++, p += 4) {
+          const f = first[x], a = weight[x * 4], c = weight[x * 4 + 1], d = weight[x * 4 + 2], e = weight[x * 4 + 3], z = noise[n = (n + 1) & 65535];
+          out[p] = line[f] * a + line[f + 3] * c + line[f + 6] * d + line[f + 9] * e + z;
+          out[p + 1] = line[f + 1] * a + line[f + 4] * c + line[f + 7] * d + line[f + 10] * e + z;
+          out[p + 2] = line[f + 2] * a + line[f + 5] * c + line[f + 8] * d + line[f + 11] * e + z;
+          out[p + 3] = 255;
+        }
+      }
+      return out;
+    }
+
+    /* ---- lettering of a title ---- */
+    function logoSize(w, h, max) {               // letterings come in every shape: give them the same area, within the limits
+      const k = Math.min(Math.sqrt(max.area / (w * h)), max.w / w, max.h / h, 2);
+      return { w: w * k, h: h * k };
+    }
+    // The part of a picture that is written on, how light it is (0..1) and how much of it is light.
+    // null: nothing is written on it, or it is a full picture.
+    function inkOf(data, w, h) {
+      let x0 = w, y0 = h, x1 = -1, y1 = -1, ink = 0, sum = 0, bright = 0;
+      for (let y = 0, i = 3; y < h; y++) {
+        for (let x = 0; x < w; x++, i += 4) {
+          if (data[i] < 60) continue;
+          if (x < x0) x0 = x;
+          if (x > x1) x1 = x;
+          if (y < y0) y0 = y;
+          if (y > y1) y1 = y;
+          const l = (0.2126 * data[i - 3] + 0.7152 * data[i - 2] + 0.0722 * data[i - 1]) / 255;
+          ink++; sum += l;
+          if (l > 0.5) bright++;
+        }
+      }
+      return x1 < 0 || ink > w * h * 0.94 ? null : { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1, light: sum / ink, share: bright / ink };
+    }
+    // drawn without its empty border; dark letters in white, dull ones a little lighter
+    async function lettering(blob, max, px) {
+      const bmp = await createImageBitmap(blob), k = Math.min(1, 480 / Math.max(bmp.width, bmp.height)), w = Math.max(1, Math.round(bmp.width * k)), h = Math.max(1, Math.round(bmp.height * k));
+      const x = canvas(w, h).getContext('2d', { willReadFrequently: true });
+      x.drawImage(bmp, 0, 0, w, h);
+      const ink = inkOf(x.getImageData(0, 0, w, h).data, w, h);
+      if (!ink || (ink.light < 0.3 && ink.share > 0.04)) return null;             // dark with light parts: cannot be made readable
+      const size = logoSize(ink.w / k, ink.h / k, max), c = canvas(Math.ceil(size.w * px), Math.ceil(size.h * px)), y = c.getContext('2d');
+      y.imageSmoothingQuality = 'high';
+      y.drawImage(bmp, ink.x / k, ink.y / k, ink.w / k, ink.h / k, 0, 0, c.width, c.height);
+      bmp.close();
+      if (ink.light < 0.62) {
+        y.globalCompositeOperation = ink.light < 0.3 ? 'source-in' : 'source-atop';
+        y.fillStyle = ink.light < 0.3 ? '#fff' : 'rgba(255,255,255,' + (0.62 - ink.light).toFixed(2) + ')';
+        y.fillRect(0, 0, c.width, c.height);
+      }
+      return { bitmap: await bitmapOf(c), w: size.w, h: size.h };
+    }
+
+    /* ---- one page ---- */
+    const bitmapOf = c => (c.transferToImageBitmap ? c.transferToImageBitmap() : createImageBitmap(c));
+
+    function smallOf(bmp) {
+      const x = canvas(SMALL.w, SMALL.h).getContext('2d', { willReadFrequently: true });
+      x.imageSmoothingQuality = 'high';
+      x.drawImage(bmp, 0, 0, SMALL.w, SMALL.h);
+      return x.getImageData(0, 0, SMALL.w, SMALL.h).data;
+    }
+
+    function lightCanvas(grid) {                 // half the size of the page is enough: there is no edge in it
+      const c = canvas(W / 2, H / 2);
+      c.getContext('2d', { alpha: false }).putImageData(new ImageData(develop(grid, W / 2, H / 2), W / 2, H / 2), 0, 0);
+      return c;
+    }
+
+    function drawPicture(x, bmp, at, px) {       // the picture with its soft edges, over the light
+      const left = Math.max(0, Math.floor(at.x)), w = W - left, h = Math.round(at.y + at.h), c = canvas(Math.ceil(w * px), Math.ceil(h * px)), y = c.getContext('2d');
+      y.imageSmoothingQuality = 'high';
+      y.scale(px, px);
+      y.drawImage(bmp, at.x - left, at.y, at.w, at.h);
+      if (at.y > 0) {                            // it starts lower: its upper part goes on as in a mirror, behind the top bar
+        const part = Math.min(bmp.height, Math.ceil(at.y / at.h * bmp.height));
+        y.save();
+        y.scale(1, -1);
+        y.drawImage(bmp, 0, 0, bmp.width, part, at.x - left, -at.y, at.w, part * at.h / bmp.height);
+        y.restore();
+      }
+      const fade = (g, alpha) => { for (let i = 0; i <= 20; i++) g.addColorStop(i / 20, 'rgba(0,0,0,' + alpha(i / 20).toFixed(4) + ')'); y.fillStyle = g; y.fillRect(0, 0, w, h); };
+      const [x0, x1] = fadeX(at), [y0, y1] = fadeY(at);
+      y.globalCompositeOperation = 'destination-in';
+      fade(y.createLinearGradient(x0 - left, 0, x1 - left, 0), smoother);
+      fade(y.createLinearGradient(0, y0, 0, y1), t => 1 - smoother(t));
+      y.globalCompositeOperation = 'source-atop';                                  // calmer behind the top bar
+      fade(y.createLinearGradient(0, 0, 0, 230), t => 0.62 * (1 - t) * (1 - t));
+      x.drawImage(c, left, 0, w, h);
+    }
+
+    // job: { px, picture, focus, logo, letters: {w, h, area} } a film or a photo
+    //      { px, cover, at: {x, y, w, h}, radius }             a song: the light of its cover, and the cover itself
+    //      { px, sources }                                     an icon, lamps
+    async function paint(job) {
+      if (job.sources) return { page: await bitmapOf(lightCanvas(colourLight(job.sources))), dialog: dialog(job.sources[0].rgb) };
+      const bmp = await createImageBitmap(job.picture || job.cover), small = smallOf(bmp), main = roomColour(small), ground = dialog(main, main.vivid);
+      if (job.cover) {
+        const page = lightCanvas(pictureLight(small, job.at, 'object')), c = canvas(job.at.w * job.px, job.at.h * job.px), side = Math.min(bmp.width, bmp.height), y = c.getContext('2d');
+        y.imageSmoothingQuality = 'high';
+        y.drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, c.width, c.height);
+        bmp.close();
+        return { page: await bitmapOf(page), cover: await bitmapOf(c), dialog: ground };
+      }
+      const at = place(bmp.width, bmp.height, job.focus), light = lightCanvas(pictureLight(small, at, 'scene'));
+      const c = canvas(W * job.px, H * job.px), x = c.getContext('2d', { alpha: false });
+      x.imageSmoothingQuality = 'high';
+      x.scale(job.px, job.px);
+      x.drawImage(light, 0, 0, W, H);
+      drawPicture(x, bmp, at, job.px);
+      bmp.close();
+      return { page: await bitmapOf(c), letters: job.logo ? await lettering(job.logo, job.letters, job.px).catch(() => null) : null, dialog: ground };
+    }
+
+    return { GW, GH, SMALL, place, opacityAt, seen, shades, dialog, roomColour, pictureLight, colourLight, develop, logoSize, inkOf, paint };
+  }
+
+  /* ---------- finished pages, the ones used last ---------- */
+  function createShelf(limit, drop) {            // limit: bytes; pages: { size }
+    const pages = new Map();
+    let kept = null;
+    const out = key => { const p = pages.get(key); pages.delete(key); drop(p); };
+    return {
+      get(key) { const p = pages.get(key); if (p) { pages.delete(key); pages.set(key, p); } return p || null; },
+      has: key => pages.has(key),
+      put(key, page) {
+        if (pages.has(key)) out(key);
+        pages.set(key, page);
+        let used = 0;
+        for (const p of pages.values()) used += p.size;
+        for (const k of [...pages.keys()]) { if (used <= limit) break; if (k !== kept && k !== key) { used -= pages.get(k).size; out(k); } }
+      },
+      keep(key) { kept = key; },                 // on screen
+      clear() { for (const k of [...pages.keys()]) if (k !== kept) out(k); }
+    };
+  }
+
+  /* ---------- one job at a time ---------- */
+  // want(): somebody waits for it. Only the latest wish counts, an overtaken one is answered with undefined. null: it
+  // cannot be had. prepare(): what may be needed next, painted while nobody waits; replaces the list given before.
+  function createQueue(run) {
+    let current = null, waiting = null, later = [];
+    async function work() {
+      while (waiting || later.length) {
+        const wish = waiting || { job: later.shift(), answer: [] };
+        waiting = null;
+        current = wish;
+        let made = null;
+        try { made = await run(wish.job); } catch (e) { /* cannot be had */ }
+        for (const answer of wish.answer) answer(made === undefined ? null : made);
+        await null;                              // whoever waited gets its turn before the next one starts
+      }
+      current = null;
+    }
+    const start = () => { if (!current) work(); };
+    return {
+      want(job) {
+        return new Promise(resolve => {
+          if (waiting) { for (const answer of waiting.answer) answer(undefined); waiting = null; }
+          if (current && current.job.key === job.key) { current.answer.push(resolve); return; }
+          waiting = { job, answer: [resolve] };
+          start();
+        });
+      },
+      prepare(jobs) { later = jobs.slice(); start(); },
+      get busy() { return !!current; }
+    };
+  }
+
+  /* ---------- the page's side ---------- */
+  // a file as a blob; null if it cannot be had. fetch() does not read file:// URLs, XMLHttpRequest does.
+  function load(url, ms) {
+    if (/^(https?|data|blob):/.test(url)) {
+      const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), ms || 8000);
+      return fetch(url, { signal: ctrl.signal }).then(r => (r.ok ? r.blob() : null)).then(b => (b && b.size ? b : null)).catch(() => null).finally(() => clearTimeout(timer));
+    }
+    return new Promise(resolve => {
+      const xhr = new XMLHttpRequest();
+      xhr.responseType = 'blob';
+      xhr.onload = () => resolve(xhr.response && xhr.response.size ? xhr.response : null);
+      xhr.onerror = () => resolve(null);
+      xhr.open('GET', url);
+      xhr.send();
+    });
+  }
+
+  const FADE = { duration: 560, easing: 'cubic-bezier(.22, .7, .2, 1)' };
+  const DRIFT = 26, SWELL = 1.03;                // px the new page glides while it fades in, from where the focus went. It starts larger by enough to cover the screen all the way
+  const MEMORY = 64e6;                           // finished pages kept ready: 7 pictures or 30 plain lights
+
+  // host: the element behind everything. px: pixels per CSS pixel.
+  function createStage(host, px) {
+    let worker = null, painter = null, sent = 0;
+    const open = new Map();                      // number of a job in the worker -> { resolve, reject, timer }
+    function answer(id, made, error) {
+      const job = open.get(id);
+      if (!job) return;
+      open.delete(id);
+      clearTimeout(job.timer);
+      if (error) job.reject(new Error(error)); else job.resolve(made);
+    }
+    function noWorker() {                        // it could not start or does not answer: paint in the page from now on
+      if (worker) worker.terminate();
+      worker = null;
+      for (const id of [...open.keys()]) answer(id, null, 'no worker');
+    }
+    try {
+      const code = 'const painter = (' + createPainter + ')();' +
+        'onmessage = async e => { const { id, job } = e.data; try { const t = performance.now(), made = await painter.paint(job); made.ms = Math.round(performance.now() - t);' +
+        ' postMessage({ id, made }, [made.page, made.cover, made.letters && made.letters.bitmap].filter(Boolean)); } catch (err) { postMessage({ id, error: String(err) }); } };';
+      worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
+      worker.onerror = noWorker;
+      worker.onmessage = e => answer(e.data.id, e.data.made, e.data.error);
+    } catch (e) { /* painted in the page instead */ }
+
+    async function paint(job) {
+      if (worker) {
+        try {
+          return await new Promise((resolve, reject) => {
+            const id = ++sent;
+            open.set(id, { resolve, reject, timer: setTimeout(noWorker, 6000) });
+            worker.postMessage({ id, job });
+          });
+        } catch (e) { if (worker) throw e; }     // the picture itself is the trouble
+      }
+      painter = painter || createPainter();
+      return painter.paint(job);
+    }
+
+    function canvasOf(bitmap, cls, opaque) {
+      const c = document.createElement('canvas');
+      c.className = cls;
+      c.width = bitmap.width;
+      c.height = bitmap.height;
+      c.getContext('bitmaprenderer', { alpha: !opaque }).transferFromImageBitmap(bitmap);
+      return c;
+    }
+    const free = page => { for (const c of [page.canvas, page.cover, page.letters]) if (c) { c.width = 1; c.height = 1; } };
+
+    const shelf = createShelf(MEMORY, free);
+    // job: { key, picture | cover | sources, ... }, pictures as URLs
+    async function make(job) {
+      const old = shelf.get(job.key);
+      if (old) return old;
+      const files = await Promise.all([job.picture, job.cover, job.logo].map(url => (url ? load(url) : null)));
+      if ((job.picture && !files[0]) || (job.cover && !files[1])) return null;
+      const made = await paint(Object.assign({}, job, { px, picture: files[0], cover: files[1], logo: files[2] }));
+      const page = { key: job.key, canvas: canvasOf(made.page, 'page-light', true), cover: made.cover ? canvasOf(made.cover, 'page-cover', true) : null, letters: null, dialog: 'rgb(' + made.dialog.join(',') + ')' };
+      if (made.letters) { page.letters = canvasOf(made.letters.bitmap, 'page-letters', false); page.letters.style.width = made.letters.w.toFixed(1) + 'px'; page.letters.style.height = made.letters.h.toFixed(1) + 'px'; }
+      page.size = page.canvas.width * page.canvas.height * 4 + (page.cover ? page.cover.width ** 2 * 4 : 0) + (page.letters ? page.letters.width * page.letters.height * 4 : 0);
+      api.times = { key: job.key, ms: made.ms || 0, worker: !!worker };
+      if (!job.passing) shelf.put(job.key, page);
+      return page;
+    }
+    // A light needs no file: it does not wait behind a picture that is still on its way.
+    const pictures = createQueue(make), lights = createQueue(make), queueOf = job => (job.sources ? lights : pictures);
+
+    let shown = null, fade = null;
+    function settle() {                          // end of a change: one page is left
+      if (fade) { const f = fade; fade = null; f.onfinish = null; f.cancel(); }
+      for (const c of [...host.children]) if (!shown || c !== shown.canvas) c.remove();
+    }
+    const api = {
+      times: null,                               // of the page painted last
+      lite: false,                               // no movement
+      get shown() { return shown ? shown.key : ''; },
+      ready: key => shelf.get(key),
+      page(job) { const p = shelf.get(job.key); return p ? Promise.resolve(p) : queueOf(job).want(job); },
+      prepare(jobs) { const open = jobs.filter(j => j && !shelf.has(j.key)); for (const q of [pictures, lights]) q.prepare(open.filter(j => queueOf(j) === q)); },
+      // heading: the direction the focus went, 'stay' for a change in the same place ('' : replaced at once)
+      show(page, heading) {
+        if (!page || (shown && shown.canvas === page.canvas)) return;
+        const before = shown;
+        settle();
+        shown = page;
+        shelf.keep(page.key);
+        host.appendChild(page.canvas);
+        if (!before || !heading || api.lite) { settle(); if (before && !shelf.has(before.key)) free(before); return; }
+        const [dx, dy] = { left: [-DRIFT, 0], right: [DRIFT, 0], up: [0, -DRIFT / 2], down: [0, DRIFT / 2], stay: [0, 0] }[heading];
+        fade = page.canvas.animate([{ opacity: 0, transform: 'translate(' + dx + 'px,' + dy + 'px) scale(' + (heading === 'stay' ? 1 : SWELL) + ')' }, { opacity: 1, transform: 'none' }], FADE);
+        fade.onfinish = settle;
+      },
+      hurry() { if (fade) fade.updatePlaybackRate(5); },       // a key while fading: cards and a large fade must not run together
+      clear() { settle(); shelf.clear(); }                     // an app is in front: keep only what is on screen
+    };
+    return api;
+  }
+
+  const Stage = { createStage, createShelf, createQueue, createPainter };
+  if (typeof module === 'object') { Stage.painter = createPainter(); module.exports = Stage; } else root.Stage = Stage;
+})(typeof window === 'object' ? window : globalThis);

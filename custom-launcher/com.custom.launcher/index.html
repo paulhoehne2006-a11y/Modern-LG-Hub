@@ -4,49 +4,99 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=1920, height=1080">
   <title>Home Dashboard</title>
-  <link rel="preload" href="fonts/google-sans-flex-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
+  <svg width="0" height="0" style="position: absolute" aria-hidden="true"><!-- colours of the weather icons -->
+    <defs>
+      <linearGradient id="wg-sun" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffe27a"/><stop offset="1" stop-color="#ffae1f"/></linearGradient>
+      <linearGradient id="wg-moon" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fffdf3"/><stop offset=".55" stop-color="#f3e6bd"/><stop offset="1" stop-color="#d9b978"/></linearGradient>
+      <linearGradient id="wg-cloud" gradientUnits="userSpaceOnUse" x1="0" y1="6" x2="0" y2="43"><stop offset="0" stop-color="#f6f9fe"/><stop offset=".5" stop-color="#dbe5f4"/><stop offset="1" stop-color="#a3b4d2"/></linearGradient>
+      <linearGradient id="wg-cloud2" gradientUnits="userSpaceOnUse" x1="0" y1="6" x2="0" y2="43"><stop offset="0" stop-color="#c3cfe3"/><stop offset="1" stop-color="#7d8dac"/></linearGradient>
+      <linearGradient id="wg-dark" gradientUnits="userSpaceOnUse" x1="0" y1="6" x2="0" y2="43"><stop offset="0" stop-color="#9fabc6"/><stop offset="1" stop-color="#596681"/></linearGradient>
+      <radialGradient id="wg-puff" cx=".4" cy=".26" r=".62"><stop offset="0" stop-color="#fff"/><stop offset=".45" stop-color="#fff" stop-opacity=".62"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+    </defs>
+  </svg>
+
+  <!-- the page behind everything: picture and light for whatever is focused (stage.js) -->
+  <div id="light" aria-hidden="true"></div>
+
   <div id="shift"><!-- moved by a few pixels periodically (OLED care) -->
     <div id="page">
-      <div id="scroller"></div><!-- the rows; built by app.js -->
-      <header id="bar">
-        <div id="gemini" class="entry" role="button">Gemini</div>
-        <div id="audio" class="entry" role="button" aria-label="Ton"></div>
-        <div id="weather" class="entry" role="button">Wetter</div>
-        <div id="clock">--:--</div>
-      </header>
-      <div id="panel" aria-live="polite"></div><!-- forecast or sound output, while its entry in the bar has the focus -->
+
+      <!-- rows (Zuletzt & Favoriten, Smart Home, categories); built by app.js, slide up and fade under the billboard -->
+      <div id="rows"><div id="scroller"></div></div>
+
+      <!-- fixed top: clock, pills and the billboard describing the focused card -->
+      <div id="fixed">
+        <header id="topbar" class="reveal" style="--d: 0ms">
+          <div id="clockbox">
+            <div id="clock"><span id="hh">--</span><span id="colon">:</span><span id="mm">--</span></div>
+            <div id="date">--</div>
+          </div>
+          <div id="pills">
+            <div id="weather" class="pill" role="button" aria-label="Wetter">
+              <span class="pill-icon" id="w-icon"></span>
+              <span class="pill-text"><span class="pill-title" id="w-temp">--°</span><span class="pill-sub" id="w-sub">Wetter</span></span>
+            </div>
+            <div id="gemini-badge" class="pill gemini" role="button" aria-label="Gemini KI-Assistent">
+              <span class="pill-icon" id="g-icon"></span>
+              <span class="pill-text"><span class="pill-title">Gemini</span><span class="pill-sub">Fragen &amp; Steuern</span></span>
+            </div>
+            <div id="audio-badge" class="pill audio" role="button" aria-label="Audioausgabe">
+              <span class="pill-icon" id="audio-icon"></span>
+              <span class="pill-text"><span class="pill-title" id="audio-title">Audio</span><span class="pill-sub" id="audio-sub">Ausgabe</span></span>
+            </div>
+          </div>
+        </header>
+        <section id="billboard" class="reveal" style="--d: 80ms" aria-live="polite">
+          <div id="bb-text">
+            <div id="bb-kicker"><span id="bb-badge"><img alt="" draggable="false"></span><b id="bb-app"></b><span id="bb-note"></span></div>
+            <div id="bb-title"></div>
+            <div id="bb-desc"></div>
+            <div id="bb-meta"></div>
+            <div id="bb-days"></div>
+            <div id="bb-keys"></div>
+          </div>
+          <div id="bb-object" aria-hidden="true"></div><!-- on the right: the icon, the cover, the lamp -->
+          <div id="bb-place"></div><!-- where the photo was taken -->
+        </section>
+      </div>
     </div>
   </div>
 
   <div id="scrim" aria-hidden="true"></div>
   <div id="menu" role="dialog" aria-modal="true" hidden>
-    <div id="menu-head"><div id="menu-title"></div><i id="menu-swatch" hidden></i></div>
-    <div id="menu-sub"></div>
+    <div id="menu-head"><div id="menu-icon"></div><div id="menu-titles"><div id="menu-title"></div><div id="menu-sub"></div></div></div>
     <div id="menu-clip"><div id="menu-list" role="menu"></div></div>
     <div id="menu-hint"></div>
   </div>
 
-  <!-- Gemini assistant (remote only: topics and follow-up questions, no typing) -->
-  <div id="gemini-modal" style="display: none;" role="dialog" aria-modal="true" aria-label="Gemini">
-    <h1>Gemini</h1>
-    <button id="gemini-close-btn" tabindex="-1" aria-label="Schließen"></button>
-    <main id="gemini-chat" aria-live="polite"></main>
-    <footer id="gemini-chips"></footer>
-  </div>
-
-  <!-- an app starts out of its card: the card grows to the whole screen, the icon of the app goes to the middle -->
-  <div id="launch" aria-hidden="true"><canvas id="launch-pic" width="882" height="496"></canvas><div id="launch-dark"></div></div>
-  <div id="launch-art" aria-hidden="true"></div>
+  <!-- an app starts out of its card: a plate in the card's colours grows to the whole screen, the icon on top of it -->
+  <div id="launch" aria-hidden="true"><div id="launch-plate"></div></div>
+  <div id="launch-art" aria-hidden="true"><img alt=""><span></span></div>
 
   <div id="toast" role="status" aria-live="polite"></div>
   <div id="dim" aria-hidden="true"></div>
   <div id="saver" aria-hidden="true"><div id="saver-box"><div id="saver-clock"></div><div id="saver-line"></div></div></div>
 
-  <script src="cards.js"></script>
-  <script src="pictures.js"></script>
+  <!-- Gemini assistant (remote only: tiles + follow-up suggestions, no typing) -->
+  <div id="gemini-modal" class="gm" style="display: none;" role="dialog" aria-modal="true" aria-label="Gemini">
+    <div class="gm-backdrop" id="gemini-backdrop"></div>
+    <div class="gm-shell">
+      <header class="gm-top">
+        <div class="gm-brand"><span class="gm-spark" id="gm-spark"></span><span class="gm-name">Gemini</span></div>
+        <div class="gm-top-right">
+          <span class="gm-keyhint"><b class="gm-cap" id="gm-mic"></b>Mikro-Taste oder <b class="gm-cap">Zurück</b> schließt</span>
+          <button id="gemini-close-btn" class="gm-close" tabindex="-1" aria-label="Schließen"></button>
+        </div>
+      </header>
+      <main id="gemini-chat" class="gm-chat" aria-live="polite"></main>
+      <footer id="gemini-chips" class="gm-chips"></footer>
+    </div>
+  </div>
+
+  <script src="stage.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
