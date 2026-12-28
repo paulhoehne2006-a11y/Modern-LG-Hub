@@ -15,6 +15,7 @@
   /* damped springs: what is chosen overshoots by 4 %, rows not at all */
   --spring: linear(0, .056, .185, .345, .507, .653, .775, .87, .939, .987, 1.016, 1.032, 1.038, 1.038, 1.034, 1.028, 1.021, 1.016, 1.01, 1.006, 1.003, 1.001, 1);
   --slide: linear(0, .038, .126, .236, .351, .461, .56, .646, .719, .78, .829, .868, .9, .924, .943, .958, .969, .978, .984, .989, .992, .994, .996, .997, 1);
+  --soon: linear(0, .078, .242, .441, .61, .737, .83, .897, .943, .974, .992, 1 57%, 1);       /* there after a good half of the time */
   --text: rgba(255, 255, 255, .95);
   --text-2: rgba(255, 255, 255, .68);
   --text-3: rgba(255, 255, 255, .5);
@@ -63,6 +64,8 @@ body.booting #light { opacity: 0; transition: none; }
 /* ---------- fixed top: clock, pills, billboard ---------- */
 #fixed { position: absolute; left: 0; top: 0; width: 1920px; height: var(--rows-top); padding: 0 var(--side); z-index: 0; }
 
+/* top bar and text have small layers of their own: together they were one as large as the screen, blended into every frame */
+#topbar, #bb-text { will-change: transform; }
 #topbar { position: relative; display: flex; align-items: center; justify-content: space-between; height: 104px; margin-top: 40px; }
 #clockbox { display: flex; align-items: baseline; gap: 24px; }
 #clock { font-size: 76px; font-weight: 300; line-height: 1; letter-spacing: -2.4px; font-variant-numeric: tabular-nums; color: #fff; }
@@ -112,12 +115,13 @@ body.booting #light { opacity: 0; transition: none; }
 /* billboard: the text stands on the rows, always at the same distance, however much there is to say */
 #billboard { position: relative; height: 346px; margin-top: 10px; }
 #bb-text { position: absolute; left: 0; bottom: 2px; width: 1240px; }
-#bb-text > * { transition: opacity .34s ease, transform .52s var(--ease); }
-#bb-title { transition-delay: 30ms; }
-#bb-desc { transition-delay: 60ms; }
-#bb-meta, #bb-days { transition-delay: 90ms; }
-#bb-keys { transition-delay: 120ms; }
-#billboard.out #bb-text > * { opacity: 0; transform: translate(var(--ox, -18px), var(--oy, 0)); transition: opacity .1s ease, transform .12s ease; transition-delay: 0ms; }
+/* line by line, but all of them arrive in the same moment: every end of a movement makes the page work out a few frames more */
+#bb-text > * { --late: 0ms; transition: opacity calc(.6s - var(--late)) var(--soon) var(--late), transform calc(.6s - var(--late)) var(--ease) var(--late); }
+#bb-title { --late: 30ms; }
+#bb-desc { --late: 60ms; }
+#bb-meta, #bb-days { --late: 90ms; }
+#bb-keys { --late: 120ms; }
+#billboard.out #bb-text > * { opacity: 0; transform: translate(var(--ox, -18px), var(--oy, 0)); transition: opacity .1s ease, transform .12s ease; }
 #billboard.in #bb-text > * { opacity: 0; transform: translate(var(--ix, 30px), var(--iy, 0)); transition: none; }   /* where the new text starts from */
 
 #bb-kicker { display: flex; align-items: center; gap: 14px; height: 44px; font-size: 24px; white-space: nowrap; }
@@ -198,7 +202,7 @@ body.booting #light { opacity: 0; transition: none; }
 #billboard.out #bb-place, #billboard.in #bb-place { opacity: 0; transition: opacity .1s ease; }
 
 /* the object on the right: the icon of an app, a cover, lamps. #bb-object is the point in its middle (OBJECT in app.js) */
-#bb-object { position: absolute; left: 1494px; top: 172px; width: 0; height: 0; transition: opacity .3s ease, transform .66s var(--spring); }
+#bb-object { position: absolute; left: 1494px; top: 172px; width: 0; height: 0; transition: opacity .6s var(--soon), transform .6s var(--spring); }
 #billboard.out #bb-object { opacity: 0; transform: translate(var(--ox, -18px), var(--oy, 0)) scale(.97); transition: opacity .1s ease, transform .12s ease; }
 #billboard.in #bb-object { opacity: 0; transform: translate(var(--ix, 30px), var(--iy, 0)) scale(.88); transition: none; }
 .ob { position: absolute; left: 0; top: 0; width: 300px; height: 300px; margin: -150px 0 0 -150px; }
@@ -234,11 +238,9 @@ body.booting #light { opacity: 0; transition: none; }
   transition: transform .5s var(--slide);
   will-change: transform;
 }
-.row { position: relative; margin-bottom: 32px; transition: opacity .26s ease; }
-.row.reveal { transition: opacity .5s ease var(--d, 0ms), transform .65s var(--ease) var(--d, 0ms); }
-.row.past { opacity: 0; transition: opacity .14s ease; }              /* rows above the focused one fade out while they slide under the billboard */
+.row { position: relative; margin-bottom: 32px; }
 /* the focused card grows 16 % plus its ring: ~24 px above the card -> keep the title clear of it */
-.row-head { display: flex; align-items: baseline; gap: 14px; width: fit-content; max-width: 100%; padding: 0 var(--side) 0 calc(var(--side) + 2px); margin-bottom: 28px; height: 30px; will-change: transform; }   /* a small layer of its own: otherwise the titles are painted again for every movement */
+.row-head { display: flex; align-items: baseline; gap: 14px; width: fit-content; max-width: 100%; padding: 0 var(--side) 0 calc(var(--side) + 2px); margin-bottom: 28px; height: 30px; transition: opacity .26s ease; will-change: transform; }   /* a small layer of its own: otherwise the titles are painted again for every movement */
 .row.tiles .row-head { margin-bottom: 24px; }
 .row-title { font-size: 25px; font-weight: 600; color: rgba(255, 255, 255, .72); letter-spacing: -.2px; white-space: nowrap; transition: color .25s ease; }
 .row.active .row-title { color: #fff; }
@@ -249,12 +251,9 @@ body.booting #light { opacity: 0; transition: none; }
   display: flex;
   gap: var(--gap);
   padding: 0 var(--side);
-  transition: transform .5s var(--slide), opacity .28s ease;
+  transition: transform .5s var(--slide);
   will-change: transform;
 }
-/* Rows without the focus step back a little. A row fades as one: a fade per card made a layer of every card. */
-.row.cards .track { opacity: .86; }
-.row.cards.active .track, .row.cards.past .track { opacity: 1; }
 .row.cards .track > .card { flex: none; width: var(--col); height: calc(var(--col) * 9 / 16); }
 .row.tiles .track { gap: 14px; }
 
@@ -262,11 +261,18 @@ body.booting #light { opacity: 0; transition: none; }
 .card {
   position: relative;
   transform: translate(var(--dx, 0px), 0) scale(var(--s, 1));
-  transition: transform .44s var(--spring);
+  transition: transform .44s var(--spring), opacity .26s ease;
+  will-change: opacity;     /* a layer each, all the time. Not "transform": that keeps the picture of the small card, the enlarged one would be blurred */
   outline: none;
   --r: var(--radius);
 }
-.row.active .card { will-change: opacity; }     /* a layer each. Not "transform": that keeps the picture of the small card, the enlarged one would be blurred */
+/* Rows without the focus step back a little, rows above it fade out while they slide under the billboard. Always card by card, never the row or
+   its track: a faded box with layers inside is drawn on a surface of its own first, as wide as the screen and new for every frame (half the speed). */
+.row.cards .card { opacity: .86; }
+.row.cards.active .card { opacity: 1; }
+.row.past .row-head, .row.past .card { opacity: 0; }
+.row.past .row-head { transition-duration: .14s; }
+.row.past .card { transition: transform .44s var(--spring), opacity .14s ease; }
 .card::after {                                /* focus: a ring */
   content: "";
   position: absolute;
@@ -757,5 +763,5 @@ body.gemini-open #rows, body.gemini-open #fixed { opacity: 0; visibility: hidden
 
 /* slow device (app.js measures it): no large fades, no overshoot */
 body.lite { --spring: cubic-bezier(.2, .8, .2, 1); }
-body.lite .row, body.lite .row.past { transition: none; }
-body.lite .track { transition: transform .5s var(--slide); }
+body.lite .row-head { transition: none; }
+body.lite .row .card { transition-property: transform; }

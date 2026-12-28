@@ -6,8 +6,9 @@
 // Back, so no app is started and no lamp is switched. Works with older versions too: run it before and after an update.
 //   fast   a key every 110 ms, like a held arrow key
 //   calm   a key every 1.1 s, so with every step the text, the picture and the light behind the cards change
-//   page   (4.0.0 and later) ms: the longest time one of these pages took to paint, worker: beside the page (true) or in it,
-//          lite: the TV could not keep up, the large fades are off until the hub starts again
+//   page   (4.0.0 and later) ms: the longest time one of these pages took to paint (a few hundred do no harm as long as
+//          worker is true: beside the page, not in it), lite: the TV could not keep up, the large fades are off until the
+//          hub starts again
 (async () => {
   'use strict';
   const hub = window.__launcher;

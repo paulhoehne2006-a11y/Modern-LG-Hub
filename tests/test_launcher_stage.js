@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const path = require('path');
-const { painter, createShelf, createQueue } = require(path.join('..', 'custom-launcher', 'com.custom.launcher', 'stage.js'));
+const { painter, createShelf, createQueue, createStage } = require(path.join('..', 'custom-launcher', 'com.custom.launcher', 'stage.js'));
 const { GW, GH, SMALL } = painter;
 
 const TEXT = { left: 96, right: 860, top: 130, bottom: 500 };                 // where the billboard writes
@@ -348,3 +348,89 @@ test('no logo without one ground, without anything on it, or if it could not be 
   assert.strictEqual(painter.logoOf(bar([25, 25, 25], WHITE), N, N), null);
   assert.strictEqual(painter.logoOf(icon((x, y) => (Math.hypot(x - 48, y - 48) < 30 ? [255, 255, 255, 255] : [0, 0, 0, 0])), N, N), null);
 });
+
+/* ---- who paints ---- */
+// Canvases that only remember what they were asked to do. What is read from them is a white bar on nothing.
+class ImageDouble {
+  constructor(a, b, c) { if (typeof a === 'number') Object.assign(this, { width: a, height: b, data: new Uint8ClampedArray(a * b * 4) }); else Object.assign(this, { data: a, width: b, height: c }); }
+}
+async function watched(work) {
+  const canvases = [], before = { OffscreenCanvas: globalThis.OffscreenCanvas, ImageData: globalThis.ImageData, createImageBitmap: globalThis.createImageBitmap };
+  const bar = (w, h) => { const i = new ImageDouble(w, h); for (let y = Math.floor(h * 0.3); y < h * 0.6; y++) i.data.fill(255, (y * w + Math.floor(w * 0.2)) * 4, (y * w + Math.floor(w * 0.8)) * 4); return i; };
+  globalThis.ImageData = ImageDouble;
+  globalThis.createImageBitmap = async () => ({ width: 1200, height: 675, close() {} });
+  globalThis.OffscreenCanvas = class {
+    constructor(width, height) { Object.assign(this, { width, height, calls: [], options: null, handedOver: false }); canvases.push(this); }
+    getContext(type, options) {
+      this.options = options || {};
+      return new Proxy({}, { get: (o, name) => (name in o ? o[name] : (...a) => { this.calls.push(name); return name === 'getImageData' ? bar(a[2], a[3]) : /^create/.test(name) ? { addColorStop() {} } : undefined; }) });
+    }
+    transferToImageBitmap() { this.handedOver = true; return { width: this.width, height: this.height }; }
+  };
+  try { await work(); } finally { Object.assign(globalThis, before); }
+  return canvases;
+}
+
+test('the processor paints a page, the graphics chip only takes over the finished one', async () => {
+  // painted on the chip, one page held up everything that moves for as long as twenty frames
+  for (const job of [
+    { picture: {}, focus: [0.5, 0.4], logo: {}, letters: { w: 560, h: 150, area: 50000 }, px: 1 },
+    { cover: {}, at: { x: 1314, y: 146, w: 360, h: 360 }, px: 1 },
+    { sources: [{ x: 1494, y: 326, rgb: [255, 200, 90] }], px: 1 },
+    { icon: {}, size: 320, px: 1 }
+  ]) {
+    const canvases = await watched(() => painter.paint(job)), finished = canvases.filter(c => c.handedOver), what = Object.keys(job)[0];
+    assert.strictEqual(finished.length, job.logo || job.cover ? 2 : 1, what);
+    for (const c of finished) assert.deepStrictEqual([c.calls, !!c.options.willReadFrequently], [['drawImage'], false], what);
+    for (const c of canvases) if (!c.handedOver) assert.strictEqual(c.options.willReadFrequently, true, what + ': ' + c.calls);
+  }
+});
+
+/* ---- pages on screen ---- */
+// A stage with light pages a, b, c on a page that only knows canvases and movements. at(ms): what has ended by then
+// after a movement began, tells so.
+async function theatre(work) {
+  const moves = [], before = globalThis.document;
+  globalThis.document = {
+    createElement() {
+      const c = { style: {}, parent: null, getContext: () => ({ transferFromImageBitmap() {} }), remove() { if (c.parent) c.parent.children = c.parent.children.filter(o => o !== c); c.parent = null; }, get isConnected() { return !!c.parent; } };
+      c.animate = (frames, options) => { const m = { canvas: c, frames, options, rate: 1, running: true, onfinish: null, cancel() { m.running = false; }, updatePlaybackRate(r) { m.rate = r; } }; moves.push(m); return m; };
+      return c;
+    }
+  };
+  const host = { children: [], appendChild(c) { c.remove(); c.parent = host; host.children = [...host.children, c]; } };
+  const at = ms => { for (const m of moves) if (m.running && m.options.duration / m.rate <= ms) { m.running = false; if (m.onfinish) m.onfinish(); } };
+  try {
+    await watched(async () => {
+      const stage = createStage(host, 1), pages = [];
+      for (const [i, key] of ['a', 'b', 'c'].entries()) pages.push(await stage.page({ key, sources: [{ x: 1494, y: 326, rgb: [80 * i, 120, 200] }] }));
+      const names = () => host.children.map(c => pages.find(p => p.canvas === c).key).join(' ');
+      work({ stage, pages, names, moves, at });
+    });
+  } finally { globalThis.document = before; }
+}
+
+test('a page fades in over the old one, which goes as soon as it is covered', () => theatre(({ stage, pages: [a, b], names, moves, at }) => {
+  stage.show(a, '');
+  assert.deepStrictEqual([names(), moves.length], ['a', 0], 'the first one is simply there');
+  stage.show(b, 'right');
+  assert.strictEqual(names(), 'a b');
+  at(350);                                       // two pages on top of each other are the most the graphics chip has to draw
+  assert.strictEqual(names(), 'b');
+  assert.ok(moves.some(m => m.running), 'it still glides into its place');
+  at(600);
+  assert.ok(!moves.some(m => m.running));
+  assert.deepStrictEqual([names(), stage.shown], ['b', 'b']);
+}));
+
+test('a page that comes while another one still fades in replaces both', () => theatre(({ stage, pages: [a, b, c], names, moves, at }) => {
+  stage.show(a, '');
+  stage.show(b, 'right');
+  stage.hurry();                                 // a key: the change must be over soon
+  assert.ok(moves.every(m => m.rate > 1));
+  stage.show(c, 'right');
+  assert.strictEqual(names(), 'b c');
+  assert.ok(moves.every(m => m.running === (m.canvas === c.canvas)), 'nothing moves the old page any more');
+  at(600);
+  assert.deepStrictEqual([names(), stage.shown], ['c', 'c']);
+}));

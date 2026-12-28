@@ -21,6 +21,15 @@
     const smooth = (a, b, v) => { const t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
     const smoother = t => { t = clamp(t, 0, 1); return t * t * t * (t * (6 * t - 15) + 10); };
     const canvas = (w, h) => (typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(w, h) : Object.assign(document.createElement('canvas'), { width: w, height: h }));
+    // Everything is painted by the processor: on the graphics chip one page takes as long as twenty frames, and all that
+    // moves would wait for it. This way it only keeps a core busy that has nothing else to do.
+    const pen = (c, opaque) => c.getContext('2d', { willReadFrequently: true, alpha: !opaque });
+    function bitmapOf(c, opaque) {               // finished: only now it goes to the graphics chip, and is there when it is shown
+      if (!c.transferToImageBitmap) return createImageBitmap(c);
+      const out = canvas(c.width, c.height);
+      out.getContext('2d', { alpha: !opaque }).drawImage(c, 0, 0);
+      return out.transferToImageBitmap();
+    }
 
     /* ---- where a picture lies ---- */
     // Flush right, and so that what matters in it (focus: 0..1 of its size) stands between the top bar and the rows.
@@ -228,11 +237,11 @@
     // drawn without its empty border; dark letters in white, dull ones a little lighter
     async function lettering(blob, max, px) {
       const bmp = await createImageBitmap(blob), k = Math.min(1, 480 / Math.max(bmp.width, bmp.height)), w = Math.max(1, Math.round(bmp.width * k)), h = Math.max(1, Math.round(bmp.height * k));
-      const x = canvas(w, h).getContext('2d', { willReadFrequently: true });
+      const x = pen(canvas(w, h));
       x.drawImage(bmp, 0, 0, w, h);
       const ink = inkOf(x.getImageData(0, 0, w, h).data, w, h);
       if (!ink || (ink.light < 0.3 && ink.share > 0.04)) return null;             // dark with light parts: cannot be made readable
-      const size = logoSize(ink.w / k, ink.h / k, max), c = canvas(Math.ceil(size.w * px), Math.ceil(size.h * px)), y = c.getContext('2d');
+      const size = logoSize(ink.w / k, ink.h / k, max), c = canvas(Math.ceil(size.w * px), Math.ceil(size.h * px)), y = pen(c);
       y.imageSmoothingQuality = 'high';
       y.drawImage(bmp, ink.x / k, ink.y / k, ink.w / k, ink.h / k, 0, 0, c.width, c.height);
       bmp.close();
@@ -331,17 +340,17 @@
 
     // the whole icon in a square, as large as it fits. room: {w, h, area}: only its logo, as lettering of that size
     async function iconAt(blob, size, room, px) {
-      const bmp = await createImageBitmap(blob), x = canvas(bmp.width, bmp.height).getContext('2d', { willReadFrequently: true });
+      const bmp = await createImageBitmap(blob), x = pen(canvas(bmp.width, bmp.height));
       x.drawImage(bmp, 0, 0);
       const all = { w: bmp.width, h: bmp.height, data: x.getImageData(0, 0, bmp.width, bmp.height).data }, from = room ? logoOf(all.data, all.w, all.h) : all;
       bmp.close();
       if (!from) return { page: null };
       const full = size / Math.max(from.w, from.h), to = room ? logoSize(from.w, from.h, room) : { w: from.w * full, h: from.h * full }, w = Math.round(to.w * px), h = Math.round(to.h * px);
-      const c = room ? canvas(w, h) : canvas(size * px, size * px), y = c.getContext('2d'), left = (c.width - w) >> 1, top = (c.height - h) >> 1;
+      const c = room ? canvas(w, h) : canvas(size * px, size * px), y = pen(c), left = (c.width - w) >> 1, top = (c.height - h) >> 1;
       if (w > from.w * 1.05) y.putImageData(new ImageData(enlarge(from.data, from.w, from.h, w, h), w, h), left, top);
       else {
         const s = canvas(from.w, from.h);
-        s.getContext('2d').putImageData(new ImageData(from.data, from.w, from.h), 0, 0);
+        pen(s).putImageData(new ImageData(from.data, from.w, from.h), 0, 0);
         y.imageSmoothingQuality = 'high';
         y.drawImage(s, left, top, w, h);
       }
@@ -350,10 +359,8 @@
     }
 
     /* ---- one page ---- */
-    const bitmapOf = c => (c.transferToImageBitmap ? c.transferToImageBitmap() : createImageBitmap(c));
-
     function smallOf(bmp) {
-      const x = canvas(SMALL.w, SMALL.h).getContext('2d', { willReadFrequently: true });
+      const x = pen(canvas(SMALL.w, SMALL.h));
       x.imageSmoothingQuality = 'high';
       x.drawImage(bmp, 0, 0, SMALL.w, SMALL.h);
       return x.getImageData(0, 0, SMALL.w, SMALL.h).data;
@@ -361,12 +368,12 @@
 
     function lightCanvas(grid) {                 // half the size of the page is enough: there is no edge in it
       const c = canvas(W / 2, H / 2);
-      c.getContext('2d', { alpha: false }).putImageData(new ImageData(develop(grid, W / 2, H / 2), W / 2, H / 2), 0, 0);
+      pen(c, true).putImageData(new ImageData(develop(grid, W / 2, H / 2), W / 2, H / 2), 0, 0);
       return c;
     }
 
     function drawPicture(x, bmp, at, px) {       // the picture with its soft edges, over the light
-      const left = Math.max(0, Math.floor(at.x)), w = W - left, h = Math.round(at.y + at.h), c = canvas(Math.ceil(w * px), Math.ceil(h * px)), y = c.getContext('2d');
+      const left = Math.max(0, Math.floor(at.x)), w = W - left, h = Math.round(at.y + at.h), c = canvas(Math.ceil(w * px), Math.ceil(h * px)), y = pen(c);
       y.imageSmoothingQuality = 'high';
       y.scale(px, px);
       y.drawImage(bmp, at.x - left, at.y, at.w, at.h);
@@ -377,13 +384,22 @@
         y.drawImage(bmp, 0, 0, bmp.width, part, at.x - left, -at.y, at.w, part * at.h / bmp.height);
         y.restore();
       }
-      const fade = (g, alpha) => { for (let i = 0; i <= 20; i++) g.addColorStop(i / 20, 'rgba(0,0,0,' + alpha(i / 20).toFixed(4) + ')'); y.fillStyle = g; y.fillRect(0, 0, w, h); };
+      const fade = (g, alpha, x, y0, w, h) => {  // only where something fades: the rest would stay as it is and cost as much
+        for (let i = 0; i <= 20; i++) g.addColorStop(i / 20, 'rgba(0,0,0,' + alpha(i / 20).toFixed(4) + ')');
+        y.save();
+        y.beginPath();
+        y.rect(x, y0, w, h);
+        y.clip();
+        y.fillStyle = g;
+        y.fillRect(x, y0, w, h);
+        y.restore();
+      };
       const [x0, x1] = fadeX(at), [y0, y1] = fadeY(at);
       y.globalCompositeOperation = 'destination-in';
-      fade(y.createLinearGradient(x0 - left, 0, x1 - left, 0), smoother);
-      fade(y.createLinearGradient(0, y0, 0, y1), t => 1 - smoother(t));
+      fade(y.createLinearGradient(x0 - left, 0, x1 - left, 0), smoother, 0, 0, x1 - left, h);
+      fade(y.createLinearGradient(0, y0, 0, y1), t => 1 - smoother(t), 0, y0, w, h - y0);
       y.globalCompositeOperation = 'source-atop';                                  // calmer behind the top bar
-      fade(y.createLinearGradient(0, 0, 0, 230), t => 0.62 * (1 - t) * (1 - t));
+      fade(y.createLinearGradient(0, 0, 0, 230), t => 0.62 * (1 - t) * (1 - t), 0, 0, w, 230);
       x.drawImage(c, left, 0, w, h);
     }
 
@@ -394,23 +410,24 @@
     //      { px, icon, letters: {w, h, area} }                 only its logo; no letters come back if it has none
     async function paint(job) {
       if (job.icon) return iconAt(job.icon, job.size, job.letters, job.px);
-      if (job.sources) return { page: await bitmapOf(lightCanvas(colourLight(job.sources))), dialog: dialog(job.sources[0].rgb) };
+      if (job.sources) return { page: await bitmapOf(lightCanvas(colourLight(job.sources)), true), dialog: dialog(job.sources[0].rgb) };
       const bmp = await createImageBitmap(job.picture || job.cover), small = smallOf(bmp), main = roomColour(small), ground = dialog(main, main.vivid);
       if (job.cover) {
-        const page = lightCanvas(pictureLight(small, job.at, 'object')), c = canvas(job.at.w * job.px, job.at.h * job.px), side = Math.min(bmp.width, bmp.height), y = c.getContext('2d');
+        const page = lightCanvas(pictureLight(small, job.at, 'object')), c = canvas(job.at.w * job.px, job.at.h * job.px), side = Math.min(bmp.width, bmp.height), y = pen(c, true);
         y.imageSmoothingQuality = 'high';
         y.drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, c.width, c.height);
         bmp.close();
-        return { page: await bitmapOf(page), cover: await bitmapOf(c), dialog: ground };
+        return { page: await bitmapOf(page, true), cover: await bitmapOf(c, true), dialog: ground };
       }
       const at = place(bmp.width, bmp.height, job.focus), light = lightCanvas(pictureLight(small, at, 'scene'));
-      const c = canvas(W * job.px, H * job.px), x = c.getContext('2d', { alpha: false });
-      x.imageSmoothingQuality = 'high';
+      const c = canvas(W * job.px, H * job.px), x = pen(c, true);
       x.scale(job.px, job.px);
+      x.imageSmoothingEnabled = false;           // the light changes so slowly that no pixel shows, and it is seven times as quick
       x.drawImage(light, 0, 0, W, H);
+      x.imageSmoothingEnabled = true;
       drawPicture(x, bmp, at, job.px);
       bmp.close();
-      return { page: await bitmapOf(c), letters: job.logo ? await lettering(job.logo, job.letters, job.px).catch(() => null) : null, dialog: ground };
+      return { page: await bitmapOf(c, true), letters: job.logo ? await lettering(job.logo, job.letters, job.px).catch(() => null) : null, dialog: ground };
     }
 
     return { GW, GH, SMALL, place, opacityAt, seen, shades, dialog, roomColour, pictureLight, colourLight, develop, logoSize, inkOf, enlarge, logoOf, paint };
@@ -486,7 +503,10 @@
     });
   }
 
-  const FADE = { duration: 560, easing: 'cubic-bezier(.22, .7, .2, 1)' };
+  // A new page comes up over the old one and glides into its place. Two pages on top of each other are the most the
+  // graphics chip ever has to draw, so it covers the old one before it has arrived, and nothing goes on moving by
+  // less than a pixel.
+  const FADE = { duration: 340, easing: 'cubic-bezier(.3, .6, .4, 1)' }, GLIDE = { duration: 420, easing: 'cubic-bezier(.3, .6, .4, 1)' };
   const DRIFT = 26, SWELL = 1.03;                // px the new page glides while it fades in, from where the focus went. It starts larger by enough to cover the screen all the way
   const MEMORY = 64e6;                           // finished pages kept ready: 7 pictures or 30 plain lights (at one pixel per CSS pixel)
 
@@ -558,10 +578,12 @@
     // both are wanted at the same time.
     const pictures = createQueue(make), lights = createQueue(make), icons = createQueue(make), queueOf = job => (job.icon ? icons : job.sources ? lights : pictures);
 
-    let shown = null, fade = null;
-    function settle() {                          // end of a change: one page is left
-      if (fade) { const f = fade; fade = null; f.onfinish = null; f.cancel(); }
-      for (const c of [...host.children]) if (!shown || c !== shown.canvas) c.remove();
+    let shown = null, moves = [];
+    const alone = () => { for (const c of [...host.children]) if (!shown || c !== shown.canvas) c.remove(); };
+    function settle() {                          // end of a change: one page is left, in its place
+      for (const m of moves) { m.onfinish = null; m.cancel(); }
+      moves = [];
+      alone();
     }
     const api = {
       times: null,                               // of the page painted last
@@ -580,10 +602,13 @@
         host.appendChild(page.canvas);
         if (!before || !heading || api.lite) { settle(); if (before && !shelf.has(before.key)) free(before); return; }
         const [dx, dy] = { left: [-DRIFT, 0], right: [DRIFT, 0], up: [0, -DRIFT / 2], down: [0, DRIFT / 2], stay: [0, 0] }[heading];
-        fade = page.canvas.animate([{ opacity: 0, transform: 'translate(' + dx + 'px,' + dy + 'px) scale(' + (heading === 'stay' ? 1 : SWELL) + ')' }, { opacity: 1, transform: 'none' }], FADE);
-        fade.onfinish = settle;
+        const fade = page.canvas.animate([{ opacity: 0 }, { opacity: 1 }], FADE);
+        const glide = page.canvas.animate([{ transform: 'translate(' + dx + 'px,' + dy + 'px) scale(' + (heading === 'stay' ? 1 : SWELL) + ')' }, { transform: 'none' }], GLIDE);
+        fade.onfinish = alone;
+        glide.onfinish = settle;
+        moves = [fade, glide];
       },
-      hurry() { if (fade) fade.updatePlaybackRate(5); },       // a key while fading: cards and a large fade must not run together
+      hurry() { for (const m of moves) m.updatePlaybackRate(5); },      // a key while fading: cards and a large fade must not run together
       clear() { settle(); shelf.clear(); }                     // an app is in front: keep only what is on screen
     };
     return api;

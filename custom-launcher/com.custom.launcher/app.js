@@ -1366,7 +1366,7 @@
     const turnPage = () => {
       if (!got.page || geminiModalOpen) return;
       stage.show(got.page, way);
-      document.body.style.setProperty('--dialog', got.page.dialog);
+      for (const el of [menuEl, toastEl]) el.style.setProperty('--dialog', got.page.dialog);       // never on the body: all cards would be styled again
     };
     if (!still && bbShown) {
       const [ox, oy, ix, iy] = SLIDE[way];
@@ -1401,17 +1401,18 @@
     showBillboard(bbKey, false);
   }
 
-  // The billboard is up to date and the focus rests: get ready what the next key may ask for.
+  // The billboard is up to date and the focus rests: get ready what the next key may ask for, first of all another step
+  // the same way. Not before the page has faded in: each one, once painted, has to go to the graphics chip.
   function rest(info) {
     startRound(info);
     clearTimeout(idleTimer);
     idleTimer = setTimeout(() => {
       if (document.hidden || mode !== 'home' || geminiModalOpen) return;
       const next = info && info.view === 'film' ? titleOf(itemIdOf(focusId), 1) : null;
-      const about = keys => keys.map(k => k && billboardInfo(k)).filter(Boolean), near = about(['right', 'left', 'down', 'up'].map(targetOf)), jobs = near.map(i => i.job), pos = posOf(focusId);
+      const about = keys => keys.map(k => k && billboardInfo(k)).filter(Boolean), near = about([...new Set([heading, 'right', 'left', 'down', 'up'])].map(targetOf)), jobs = near.map(i => i.job), pos = posOf(focusId);
       const marks = near.concat(about(pos ? pos.row.keys : [])).filter(i => i.badge).map(markJob);
       stage.prepare([...jobs.slice(0, 2), next && filmJob(next), ...jobs.slice(2), info && info.badge && iconJob(info.badge.src), ...marks].filter(Boolean));
-    }, 620);
+    }, 400);
   }
 
   // While the focus rests on an app, its page goes once through what else is on there.
