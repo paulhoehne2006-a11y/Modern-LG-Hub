@@ -27,6 +27,9 @@ dist/
 modern-tv-*.png
 tv-screen-after-cleanup.png
 optimized-tv-screen.png
+# Titles and pictures of the streaming apps, fetched by gemini-tv-controller/titles.py
+titles-cache/
+
 # Generated / TV-extracted preview assets (not committed)
 custom-launcher/com.custom.launcher/data/
 custom-launcher/design/fixtures/

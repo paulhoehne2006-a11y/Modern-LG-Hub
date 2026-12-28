@@ -28,6 +28,7 @@ if BACKEND not in sys.path:
 
 import localhome  # noqa: E402
 import server  # noqa: E402
+import titles  # noqa: E402
 import tv  # noqa: E402
 
 ANDROID_FIXTURES = os.environ.get(
@@ -138,7 +139,7 @@ class HubServerTest(unittest.TestCase):
         self.addCleanup(p1.stop)
         self.addCleanup(p2.stop)
         self.write_env("")
-        for k in ("GEMINI_TOKEN", "GEMINI_API_KEY", "GEMINI_ALLOWED_HOSTS", "WEATHER_LAT", "WEATHER_LON"):
+        for k in ("GEMINI_TOKEN", "GEMINI_API_KEY", "GEMINI_ALLOWED_HOSTS", "GEMINI_TITLES", "WEATHER_LAT", "WEATHER_LON"):
             if k in os.environ:
                 p = mock.patch.dict(os.environ, {k: ""})
                 p.start()
@@ -519,6 +520,62 @@ class HubServerTest(unittest.TestCase):
         self.assertAlmostEqual(body["apps"][1]["usage"], 4.0, places=2)
         self.assertEqual(body["apps"][1]["iconColor"], "#ffffff")
         self._compare_fixture("apps.json", body, list_key="apps")
+
+    # ---- titles of the streaming apps ------------------------------------------
+    def titles_store(self):
+        """A store with one round behind it: one title with a still, and the photo of the day."""
+        pages = {titles.ARD_PAGE: json.dumps({"widgets": [{"type": "stage", "teasers": [
+                     {"longTitle": "Die Bucht | Drama", "images": {"aspect16x9": {"src": "https://img.example.org/a?w={width}"}}}]}]}).encode(),
+                 "https://img.example.org/a?w=1920": b"\xff\xd8\xff\xe0still"}
+
+        def fetch(url, limit):
+            if url not in pages:
+                raise OSError("offline")
+            return pages[url]
+        folder = tempfile.mkdtemp(prefix="titles-", dir=self.tmp)
+        store = titles.Titles(folder, fetch=fetch, log=lambda msg: None)
+        store.refresh()
+        p = mock.patch("titles._store", store)
+        p.start()
+        self.addCleanup(p.stop)
+        return store
+
+    def test_titles(self):
+        self.titles_store()
+        status, body, _ = self.get("/api/titles")
+        self.assertEqual(status, 200)
+        self.assertEqual([t["title"] for t in body["apps"]["ard"]], ["Die Bucht"])
+        self.assertEqual(body["photos"], [])
+        self.assertGreater(body["updated"], 0)
+        self.assertIn("titles", self.get("/api")[1]["features"])
+
+    def test_title_picture_can_be_read_by_the_launcher_and_is_cached(self):
+        self.titles_store()
+        path = self.get("/api/titles")[1]["apps"]["ard"][0]["image"]
+        status, body, resp = self.get(path, headers={"Origin": "null"})
+        self.assertEqual((status, body), (200, b"\xff\xd8\xff\xe0still"))
+        self.assertEqual(resp.getheader("Content-Type"), "image/jpeg")
+        self.assertEqual(resp.getheader("Access-Control-Allow-Origin"), "null")
+        self.assertIn("max-age", resp.getheader("Cache-Control"))
+        status, _, _ = self.get(path, headers={"If-None-Match": resp.getheader("ETag")})
+        self.assertEqual(status, 304)
+
+    def test_title_pictures_answer_only_to_their_own_names(self):
+        self.titles_store()
+        for bad in ("titles.json", "..%2Ftitles.json", "../../server.py", "0" * 24, ""):
+            with self.subTest(bad):
+                self.assertEqual(self.get("/api/titles/image/" + bad)[0], 404)
+
+    def test_titles_can_be_switched_off(self):
+        self.titles_store()
+        self.write_env("GEMINI_TITLES=off\n")
+        self.assertEqual(self.get("/api/titles")[1], {"updated": 0, "apps": {}, "photos": []})
+        with mock.patch("titles.start") as start:
+            server.start_titles()
+            start.assert_not_called()
+            self.write_env("")
+            server.start_titles()
+            start.assert_called_once_with()
 
     def test_icon(self):
         status, body, resp = self.get("/api/icon/netflix")

@@ -51,8 +51,13 @@ try:
 except Exception as _e:              # a broken optional feature must not take the hub down
     spotify_ambient = None
     print(f"spotify_ambient not loaded: {_e}", file=sys.stderr)
+try:
+    import titles                     # what the streaming apps show today, for the launcher's home screen
+except Exception as _e:
+    titles = None
+    print(f"titles not loaded: {_e}", file=sys.stderr)
 
-SERVER_VERSION = "2.6.0"
+SERVER_VERSION = "2.7.0"
 SERVICE_NAME = "Modern LG Hub Backend"     # the Android app's discovery looks for "LG Hub"
 PORT = int(os.environ.get("GEMINI_PORT", "8080"))
 BIND = os.environ.get("GEMINI_BIND", "0.0.0.0")
@@ -215,6 +220,15 @@ def get_weather() -> Dict[str, Any]:
 
 
 # ---- small helpers ---------------------------------------------------------------
+
+def titles_wanted() -> bool:
+    return titles is not None and (_env_value("GEMINI_TITLES") or "on").strip().lower() not in ("off", "0", "no", "false")
+
+
+def start_titles() -> None:
+    if titles_wanted():
+        titles.start()
+
 
 def launcher_version() -> str:
     try:
@@ -442,7 +456,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                     "launcher_version": launcher_version(),
                     "has_gemini_key": bool(get_api_key()),
                     "has_key": bool(get_api_key()),          # same name as in /api/status
-                    "features": ["state", "icon-etag", "smarthome-set", "long-enter", "weather-cache", "spotify-ambient", "toast"],
+                    "features": ["state", "icon-etag", "smarthome-set", "long-enter", "weather-cache", "spotify-ambient", "toast", "titles"],
                 })
             proof = self._proof(query.get("challenge", [""])[0])
             if proof:
@@ -478,19 +492,27 @@ class RequestHandler(BaseHTTPRequestHandler):
             if spotify_ambient is None:
                 return self._send_json({"error": "Spotify-Ambilight nicht verfügbar"}, 503)
             self._send_json(spotify_ambient.engine().status())
+        elif path == "/api/titles":
+            self._send_json(titles.store().snapshot() if titles_wanted() else {"updated": 0, "apps": {}, "photos": []})
+        elif path.startswith("/api/titles/image/"):
+            found = titles.store().picture(path[len("/api/titles/image/"):]) if titles else None
+            self._send_picture(*(found or (None, "")))
         else:
             self._send_json({"error": "Nicht gefunden"}, 404)
 
     def _send_icon(self, app_id: str):
         icon_file = LGTV.get_icon_file(app_id) if _APP_ID.match(app_id) and ".." not in app_id else None
+        self._send_picture(icon_file, ICON_TYPES.get(os.path.splitext(icon_file or "")[1].lower(), "application/octet-stream"))
+
+    def _send_picture(self, picture_file: Optional[str], ctype: str):
+        """A picture from the disk with an ETag, or 404."""
         try:
-            st = os.stat(icon_file) if icon_file else None
+            st = os.stat(picture_file) if picture_file else None
         except OSError:
             st = None
         if st is None:
             return self._send_json({"error": "Nicht gefunden"}, 404)
         etag = '"%x-%x"' % (int(st.st_mtime), st.st_size)
-        ctype = ICON_TYPES.get(os.path.splitext(icon_file)[1].lower(), "application/octet-stream")
         inm = self.headers.get("If-None-Match") or ""
         if etag in [t.strip() for t in inm.split(",")]:
             self.send_response(304)
@@ -499,7 +521,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "public, max-age=86400")
             self.end_headers()
             return
-        with open(icon_file, "rb") as f:
+        with open(picture_file, "rb") as f:
             img_bytes = f.read(8 * 1024 * 1024)
         self.send_response(200)
         self._send_cors_headers()
@@ -731,6 +753,7 @@ def run_server():
             spotify_ambient.start()
         except Exception as e:
             _log(f"spotify ambilight not started: {type(e).__name__}: {e}")
+    start_titles()
     print(f"Modern LG Hub Backend {SERVER_VERSION} running on {BIND}:{PORT}", flush=True)
     try:
         httpd.serve_forever()
