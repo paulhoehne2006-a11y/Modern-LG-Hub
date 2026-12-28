@@ -8,14 +8,15 @@ Designed for pure speed, zero bloat, elegant dark aesthetics, and seamless hardw
 
 ## 🌟 Key Features
 
-- **🎬 The Chosen App Opens Up**
-  - The app in focus unfolds into a wide picture card, the others stand beside it, narrow. It shows what is on there right now: the current titles of Netflix, Prime Video, Apple TV, ARD and ZDF, or the cover of the song that plays.
+- **🎬 What Is On, Right Behind the Cards**
+  - Move to an app and the home screen shows what is on there right now: the current titles of Netflix, Prime Video, Apple TV, ARD and ZDF with their picture and lettering, or the cover of the song that plays. Inputs show a photo of the day.
+  - Its light reaches over the whole page; so does the colour of an app's icon and a lamp in the colour it really has. Text, picture and light change in the same moment.
   - The backend on the TV collects titles and pictures twice a day from the public start pages, without an account. None of them are part of this repository.
   - Apps start out of their card and shrink back into it.
 
 - **⚡ Blazing Fast Performance**
   - Replaces sluggish stock webOS menus with an ultra-lightweight, zero-bloat interface.
-  - Native CSS hardware acceleration with composite-only transforms and opacity; pictures are decoded and drawn in a worker, and a key press only moves finished layers.
+  - Native CSS hardware acceleration with composite-only transforms and opacity; pictures are decoded and painted in a worker, and a key press only moves finished layers.
   - Instant micro-interactions and smooth focus transitions.
 
 - **🏠 Persistent Home Button Interception**
@@ -50,10 +51,9 @@ modern-lg-hub/
 ├── custom-launcher/
 │   ├── com.custom.launcher/     # Main webOS HTML5/CSS3 application
 │   │   ├── app.js               # Performance-optimized UI logic & navigation
-│   │   ├── cards.js             # The rows of cards: geometry, spring motion, focus ring
-│   │   ├── pictures.js          # Draws a card's picture (still, lettering, icon) in a worker
-│   │   ├── fonts/               # Google Sans Flex (SIL Open Font License)
-│   │   ├── style.css            # Plain black, one typeface
+│   │   ├── stage.js             # The page behind the cards: picture and light, painted in a worker
+│   │   ├── icons.js             # What an app's icon says: the ground of its card, the light it gives
+│   │   ├── style.css            # Obsidian-dark, micro-typography styling
 │   │   ├── index.html           # Minimal DOM layout
 │   │   └── launcherd.py         # Root event daemon for Home interception & app sync
 │   ├── boot/                    # Boot-time init.d autostart scripts

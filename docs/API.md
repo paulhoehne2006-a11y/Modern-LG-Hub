@@ -148,7 +148,7 @@ weather_code, temperature_2m_max/min, precipitation_probability_max). Location f
 10 min; on failure the last good forecast (up to 3 h old), else `200 {"error": "<type>: <msg>"}`.
 
 ### `GET /api/titles` (new in 2.7.0)
-What the streaming apps show today, for the large cards of the launcher. Answers from memory.
+What the streaming apps show today, for the home screen of the launcher. Answers from memory.
 
 ```json
 {"updated": 1800000000,

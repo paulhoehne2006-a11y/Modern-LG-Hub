@@ -29,7 +29,6 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const { pathToFileURL } = require('url');
-const { findBrowser, rootFlags } = require('./browser');
 
 const KEYS = {
   ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Enter: 13, Escape: 27,
@@ -41,6 +40,28 @@ const KEYS = {
 const args = process.argv.slice(2);
 const opt = { dpr: 1, w: 1920, h: 1080, strict: false, browser: null };
 
+// Browser: --browser, $LOCALSHOT_BROWSER, Edge on Windows, otherwise the first Chromium-like browser found.
+function findBrowser() {
+  if (process.env.LOCALSHOT_BROWSER) return process.env.LOCALSHOT_BROWSER;
+  if (process.platform === 'win32') return 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
+  const names = ['chromium', 'chromium-browser', 'google-chrome', 'google-chrome-stable', 'chrome', 'microsoft-edge', 'msedge'];
+  for (const dir of (process.env.PATH || '').split(path.delimiter)) {
+    for (const n of names) { const f = path.join(dir, n); try { fs.accessSync(f, fs.constants.X_OK); return f; } catch (e) { /* next */ } }
+  }
+  const fixed = ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge', '/opt/google/chrome/chrome', '/snap/bin/chromium'];
+  for (const f of fixed) if (fs.existsSync(f)) return f;
+  // Playwright's browsers (e.g. /opt/pw-browsers/chromium-1234/chrome-linux64/chrome or ~/.cache/ms-playwright/...)
+  const roots = [process.env.PLAYWRIGHT_BROWSERS_PATH, '/opt/pw-browsers', path.join(os.homedir(), '.cache', 'ms-playwright')].filter(Boolean);
+  for (const root of roots) {
+    let dirs = [];
+    try { dirs = fs.readdirSync(root).filter(d => /^chromium-\d+$/.test(d)).sort().reverse(); } catch (e) { continue; }
+    for (const d of dirs) {
+      for (const sub of ['chrome-linux64/chrome', 'chrome-linux/chrome']) { const f = path.join(root, d, sub); if (fs.existsSync(f)) return f; }
+    }
+  }
+  return null;
+}
 let target = null; const steps = [];
 while (args.length) {
   const a = args.shift();
@@ -71,8 +92,9 @@ const child = spawn(opt.browser, [
   '--allow-file-access-from-files', '--disable-extensions', '--disable-features=Translate',
   '--window-size=' + opt.w + ',' + opt.h
 ].concat(
-  rootFlags(),
-  process.platform === 'linux' ? ['--disable-gpu'] : [],
+  // Chromium refuses to start as root without --no-sandbox (containers, CI)
+  typeof process.getuid === 'function' && process.getuid() === 0 ? ['--no-sandbox'] : [],
+  process.platform === 'linux' ? ['--disable-gpu', '--disable-dev-shm-usage'] : [],
   ['about:blank']
 ), { stdio: 'ignore' });
 child.on('error', e => { console.error('localshot: cannot start ' + opt.browser + ': ' + e.message); cleanup(1); });

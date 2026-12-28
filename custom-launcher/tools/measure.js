@@ -5,8 +5,9 @@
 // Walks through the rows by itself for about 30 s and prints the frame times in ms. It only uses the arrow keys and
 // Back, so no app is started and no lamp is switched. Works with older versions too: run it before and after an update.
 //   fast   a key every 110 ms, like a held arrow key
-//   calm   a key every 1.1 s, so every card opens completely and its texts and pictures have time to change
-//   picture (4.0.0 and later)   ms: the longest time one picture for a card took, worker: made beside the page (true) or in it
+//   calm   a key every 1.1 s, so with every step the text, the picture and the light behind the cards change
+//   page   (4.0.0 and later) ms: the longest time one of these pages took to paint, worker: beside the page (true) or in it,
+//          lite: the TV could not keep up, the large fades are off until the hub starts again
 (async () => {
   'use strict';
   const hub = window.__launcher;
@@ -48,17 +49,16 @@
     xhr.open('GET', 'appinfo.json');
     xhr.send();
   });
-  const picture = { ms: 0, worker: null };
+  const page = { ms: 0, worker: null };
   const fast = await walk('RRRRRRLLLLLLDRRRRRRLLLLDDRRRRRDLLLUUUURRDDDDDUUUUU', 110);
   const calm = await walk('RRRRDRRRDDRRDLUUU', 1100, () => {
     const p = hub.frames && hub.frames.picture;
     if (!p) return;
-    picture.ms = Math.max(picture.ms, p.ms);
-    picture.worker = p.worker;
+    page.ms = Math.max(page.ms, p.ms);
+    page.worker = p.worker;
   });
   running = false;
   press('B');
   const heap = performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null;
-  return { version, fast, calm, picture: hub.frames ? picture : 'nicht in dieser Version',
-    font: getComputedStyle(document.body).fontFamily.split(',')[0] + ' ' + [...document.fonts].filter(f => f.status === 'loaded').length + ' geladen', heapMB: heap };
+  return { version, fast, calm, page: hub.frames ? Object.assign(page, { lite: hub.frames.lite }) : 'nicht in dieser Version', heapMB: heap };
 })()
