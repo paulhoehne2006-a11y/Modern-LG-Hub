@@ -110,7 +110,8 @@ body.menu-open #panel { opacity: 0; }
 .face, .plate .pic { background: var(--ground, none), var(--c, #262629); border-radius: var(--r); }
 .face { position: absolute; left: 0; top: 0; width: var(--w); height: var(--h); pointer-events: auto; transition: opacity .18s ease-out .1s; }     /* comes when the card is almost closed */
 .open .face { opacity: 0; transition: opacity .13s ease-out; }
-.open .pic { pointer-events: auto; }
+.open .pic { pointer-events: auto; transition: opacity .1s ease-out; }
+.lit:not(.open):not(.plain) .pic { opacity: 0; transition: opacity .17s ease-in .04s; }       /* a card that closes: its picture goes before the face comes */
 .open.plain .face { opacity: 1; background: none; transition: none; }
 .logo { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
 .logo img, .logo canvas { flex: none; width: var(--ico); height: var(--ico); object-fit: contain; display: block; }

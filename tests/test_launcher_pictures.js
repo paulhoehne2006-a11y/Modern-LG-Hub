@@ -72,7 +72,7 @@ test('the tone beside a cover is its main colour, dark', () => {
   const [r, g, b] = studio.tone(px([60, 200, 40, 120], [40, 250, 160, 50], [100, 20, 18, 22]));
   assert.ok(r > g * 1.8 && b > g * 1.2 && r > b, 'magenta stays magenta, not a mix with the orange: ' + [r, g, b]);
   const light = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
-  assert.ok(light > 0.06 && light < 0.15, 'dark enough for white letters: ' + light);
+  assert.ok(light > 0.15 && light < 0.2, 'dark enough for white letters, but still a colour: ' + light);
   const grey = studio.tone(px([100, 128, 128, 128], [100, 230, 230, 230]));
   assert.ok(Math.max(...grey) - Math.min(...grey) < 6, 'a black and white cover stays grey: ' + grey);
 });

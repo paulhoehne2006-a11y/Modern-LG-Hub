@@ -116,7 +116,7 @@
         }
       }
       const mid = (Math.max(...base) + Math.min(...base)) / 2, soft = base.map(v => v + (mid - v) * 0.15);
-      const k = Math.min(0.1 / Math.max(0.01, lum(...soft)), 92 / Math.max(1, ...soft));
+      const k = Math.min(0.17 / Math.max(0.01, lum(...soft)), 116 / Math.max(1, ...soft));
       return soft.map(v => Math.round(v * k));
     }
 

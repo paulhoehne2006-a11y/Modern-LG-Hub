@@ -455,10 +455,12 @@
   // the lines under the open card
   function textFor(it, big) {
     if (!big) return { name: it.kind === 'input' ? '' : it.title };
-    if (it.id === SPOTIFY && nowPlaying()) return { note: 'Läuft gerade' };
+    const song = it.id === SPOTIFY ? nowPlaying() : null;
+    if (song && works(song.cover)) return { note: 'Läuft gerade' };                        // the card itself names the song
     const t = titleOf(it.id);
     if (t) return { text: twoLines(t.text || ''), note: [it.title, t.note].filter(Boolean).join(' · ') };
     const p = photoOf(it.id), port = it.kind === 'input' ? it.sub : '';
+    if (song) return { text: twoLines([song.name, song.artist].filter(Boolean).join(' · ')), note: ['Läuft gerade', p && p.credit && 'Foto: ' + p.credit].filter(Boolean).join(' · ') };
     if (!p) return { name: port ? '' : it.title };                    // a plain card: an input says all of it itself
     return { text: twoLines(p.text || ''), note: [port, p.credit && 'Foto: ' + p.credit].filter(Boolean).join(' · ') };
   }
@@ -2410,17 +2412,20 @@
     window.__previewCalls = calls;
     // Own pictures, drawn here: the preview needs no network and shows nobody's artwork.
     const draw = (w, h, type, paint) => { const c = document.createElement('canvas'); c.width = w; c.height = h; paint(c.getContext('2d'), w, h); return c.toDataURL(type, 0.9); };
-    const cover = (sky, sea, low, sun, line) => draw(640, 640, 'image/jpeg', (x, w) => {
-      const g = x.createLinearGradient(0, 0, 0, w);
-      [sky, sea, low].forEach((c, i) => g.addColorStop(i / 2, c));
-      x.fillStyle = g; x.fillRect(0, 0, w, w);
-      x.fillStyle = sun; x.beginPath(); x.arc(320, 330, 150, 0, 7); x.fill();
-      x.fillStyle = line; for (let i = 0; i < 8; i++) x.fillRect(0, 344 + i * 19, w, 3 + i * 1.8);
+    const dice = seed => { let s = seed * 7919 + 17; return () => (s = (s * 16807) % 2147483647) / 2147483647; };
+    // record sleeves: a house front at night with some windows lit
+    const cover = (seed, wall, dark, lights) => draw(640, 640, 'image/jpeg', (x, w) => {
+      const rnd = dice(seed);
+      x.fillStyle = wall; x.fillRect(0, 0, w, w);
+      for (let i = 0; i < 80; i++) {
+        const lit = rnd() < 0.3, left = 36 + (i % 8) * 73, top = 34 + Math.floor(i / 8) * 59;
+        x.fillStyle = lit ? lights[Math.floor(rnd() * lights.length)] : dark; x.fillRect(left, top, 57, 40);
+        x.fillStyle = wall; x.fillRect(left + 27, top, 3, 40);
+        if (lit && rnd() < 0.4) x.fillRect(left, top, 57, 8 + 20 * rnd());
+      }
     });
     const landscape = (seed, sky, far, near, sun) => draw(1280, 720, 'image/jpeg', (x, w, h) => {
-      let s = seed * 7919 + 17;
-      const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647;
-      const g = x.createLinearGradient(0, 0, 0, h * 0.8);
+      const rnd = dice(seed), g = x.createLinearGradient(0, 0, 0, h * 0.8);
       sky.forEach((c, i) => g.addColorStop(i / (sky.length - 1), c));
       x.fillStyle = g; x.fillRect(0, 0, w, h);
       x.fillStyle = sun; x.beginPath(); x.arc(w * (0.55 + 0.3 * rnd()), h * (0.24 + 0.2 * rnd()), 44 + 40 * rnd(), 0, 7); x.fill();
@@ -2449,8 +2454,8 @@
       ['netflix', 'prime', 'appletv', 'ard', 'zdf'].forEach((app, i) => { made.apps[app] = [0, 1, 2, 3].map(k => film(i, k)); });
       return made;
     }
-    const TRACKS = [{ name: 'Lichter der Stadt', artist: 'Beispielband', cover: cover('#2a1140', '#c2347a', '#ff9a3c', '#ffe0a0', '#a52f73') },
-      { name: 'Nordwind', artist: 'Musterduo', cover: cover('#06122e', '#1668b8', '#48e0c8', '#e8fff4', '#125a9e') }];
+    const TRACKS = [{ name: 'Lichter der Stadt', artist: 'Beispielband', cover: cover(5, '#3a2a24', '#1d1512', ['#ffcf7a', '#f0a04c', '#ffe6b8']) },
+      { name: 'Nordwind', artist: 'Musterduo', cover: cover(9, '#23313b', '#121b22', ['#cfe4ee', '#8fb6c9', '#f3f1e2']) }];
     const fakeAmbient = { mode: q.spotify === 'off' ? 'off' : 'spotify', state: q.spotify === 'off' ? 'off' : (q.spotify === 'error' ? 'error' : 'active'),
       message: q.spotify === 'error' ? 'Spotify-App nicht lesbar' : '', calibration: { saturation: 1.4, brightness: 35, hue_shift: 0 },
       lamp: { id: '0a0000000002', name: 'Fernseher Bar' }, source: 'spotify',
@@ -2507,7 +2512,8 @@
         if (q.gemini === 'long') return answer(300, () => ({ text: '### Pfannkuchen für zwei\n\n' + ['250 g Mehl', '2 Eier', '400 ml Milch', 'eine Prise Salz', 'etwas Butter für die Pfanne'].map(x => '- ' + x).join('\n') +
           '\n\nVerrühre alles zu einem glatten Teig und lass ihn zehn Minuten ruhen. Er darf ruhig noch ein wenig dünnflüssig sein.\n\nErhitze die Butter bei mittlerer Hitze, gib eine Kelle Teig hinein und wende den Pfannkuchen, ' +
           'sobald die Oberseite nicht mehr feucht glänzt. Das dauert etwa zwei Minuten je Seite.\n\nDazu passen Apfelmus, Zimt und Zucker. **Tipp:** Der erste gelingt selten, der zweite fast immer.', suggestions: ['Ohne Ei', 'Herzhafte Füllung'] }));
-        return answer(q.gemini === 'slow' ? 60000 : 900, () => ({
+        const lamp = fake.find(d => d.name === 'Fernseher Bar');
+        return answer(q.gemini === 'slow' ? 60000 : 900, () => (lamp && Object.assign(lamp, { state: 'on', brightness: 30 }), {
           text: 'Hier sind drei Tipps für heute Abend:\n\n- **Dark** (Netflix) – verschachtelte Zeitreise-Serie\n- **Severance** (Apple TV) – Büro-Thriller\n' +
             '- **The Bear** (Disney+) – Küchen-Drama in hohem Tempo\n\nIch habe außerdem das Licht gedimmt.',
           actions: [{ tool: 'control_smart_device', args: { device_name: 'Fernseher Bar', brightness: 30 }, result: { success: true } }],
