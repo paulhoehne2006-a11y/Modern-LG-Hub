@@ -1,6 +1,6 @@
 {
   "id": "com.custom.launcher",
-  "version": "3.11.0",
+  "version": "4.0.1",
   "vendor": "Custom",
   "type": "web",
   "main": "index.html",

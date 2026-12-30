@@ -59,9 +59,9 @@ Exceptions: smart-home routes answer `{"error": ...}`, `/api/command` answers `{
 
 ### `GET /api` (also `/`)
 ```json
-{"service": "Modern LG Hub Backend", "version": "2.6.0", "launcher_version": "3.8.2",
+{"service": "Modern LG Hub Backend", "version": "2.7.0", "launcher_version": "4.0.1",
  "status": "online", "has_gemini_key": true, "has_key": true, "token_required": false,
- "features": ["state", "icon-etag", "smarthome-set", "long-enter", "weather-cache", "spotify-ambient", "toast"]}
+ "features": ["state", "icon-etag", "smarthome-set", "long-enter", "weather-cache", "spotify-ambient", "toast", "titles"]}
 ```
 Cheap; used by the watchdog (`90-gemini-controller.sh`) and the Android LAN discovery (looks for
 `LG Hub` in the body). `has_key` = `has_gemini_key` (added so both endpoints use one name).
@@ -147,6 +147,33 @@ weather_code, temperature_2m_max/min, precipitation_probability_max). Location f
 `WEATHER_LAT` / `WEATHER_LON` / `WEATHER_TZ` (defaults 52.5200 / 13.4050 / Europe/Berlin – set your own in the TV's `.env`); `WEATHER_PLACE` adds a `place` field with the name the launcher shows (e.g. `WEATHER_PLACE=Musterstadt`). Cached
 10 min; on failure the last good forecast (up to 3 h old), else `200 {"error": "<type>: <msg>"}`.
 
+### `GET /api/titles` (new in 2.7.0)
+What the streaming apps show today, for the home screen of the launcher. Answers from memory.
+
+```json
+{"updated": 1800000000,
+ "apps": {"netflix": [{"title": "…", "text": "one or two sentences", "note": "Platz 1 bei Serien in Deutschland · Miniserie",
+                       "image": "/api/titles/image/<24 hex>", "logo": "/api/titles/image/<24 hex>", "focus": [0.59, 0.52],
+                       "open": {"contentTarget": "…"}}],
+          "prime": [], "appletv": [], "ard": [], "zdf": []},
+ "photos": [{"image": "/api/titles/image/<24 hex>", "text": "place", "credit": "photographer"}]}
+```
+
+`updated` changes whenever something in the answer did. `logo` (the lettering of the title) and
+`open` (launch parameters that open this very title) may be `null`. `focus` is the point of the
+picture, as a share of its width and height, that has to stay visible when it is cropped.
+
+`titles.py` reads the public start pages of the providers (no account, no key, no cookies, client
+name `tv-launcher/1.0`) twice a day: Netflix's weekly top ten for Germany, the hero of the Prime
+Video storefront, the top shelf of tv.apple.com, the stages of the ARD and ZDF Mediathek and, for
+apps without titles of their own, Bing's photos of the day. Pictures and list live in
+`gemini-tv-controller/titles-cache/` (about 15 MB, git-ignored). A source that fails is tried again
+after 5, 10, 20, 40 and then every 60 min and keeps its last good titles for a week; the others are
+not affected. `GEMINI_TITLES=off` switches all of it off: no requests, an empty answer.
+
+### `GET /api/titles/image/<name>` (new in 2.7.0)
+One of these pictures (JPEG or PNG) with an `ETag`; 404 for anything that is not in the list.
+
 ### `GET /api/spotify/ambient` (new in 2.3.0, TV-only source since 2.4.0)
 Status of the Spotify-Licht / ambilight (one WiZ lamp takes the colour of what the TV shows).
 Answers from memory, never waits on the TV or the lamp.
@@ -218,6 +245,7 @@ blocked answers all come back as German `text` (never an HTTP error). The key tr
 | `GEMINI_ALLOWED_HOSTS` | extra `Host` names (comma separated), e.g. a DynDNS-free local name |
 | `TAPO_EMAIL`, `TAPO_PASSWORD` | TP-Link login for the KLAP handshake (`set-tapo.sh` writes them) |
 | `WEATHER_LAT`, `WEATHER_LON`, `WEATHER_TZ` | forecast location |
+| `GEMINI_TITLES` | `off` stops the daily fetch of titles and pictures (`/api/titles` is empty then) |
 | `HUB_GATEWAY` | router address used to find the TV's own subnet for the LAN rescan (default: the TV's default route) |
 
 `GEMINI_PORT` / `GEMINI_BIND` are read from the process environment only. The `.env` is re-parsed
