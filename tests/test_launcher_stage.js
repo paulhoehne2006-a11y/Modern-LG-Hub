@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const path = require('path');
-const { painter, createShelf, createQueue, createStage } = require(path.join('..', 'custom-launcher', 'com.custom.launcher', 'stage.js'));
+const { painter, createShelf, createQueue, createStage, createPatience } = require(path.join('..', 'custom-launcher', 'com.custom.launcher', 'stage.js'));
 const { GW, GH, SMALL } = painter;
 
 const TEXT = { left: 96, right: 860, top: 130, bottom: 500 };                 // where the billboard writes
@@ -179,6 +179,35 @@ test('the enlarged light is opaque and has no visible steps', () => {
   }
 });
 
+// all rows of a finished page, asked for in strips. light and picture: one colour each
+function filmPage(light, colour, size, px = 1) {
+  const at = painter.place(...size, [0.5, 0.35]), grey = new Uint8ClampedArray(960 * 540 * 4), left = Math.round(Math.floor(at.x) * px), wide = Math.round(1920 * px) - left;
+  for (let i = 0; i < grey.length; i += 4) grey.set([...light, 255], i);
+  const shot = (y, n) => { const d = new Uint8ClampedArray(wide * n * 4); for (let i = 0; i < d.length; i += 4) d.set([...colour, 255], i); return d; };
+  const fill = painter.filmRows(grey, at, px, shot), page = new Uint8ClampedArray(1920 * px * 1080 * px * 4);
+  for (let y = 0; y < 1080 * px; y += 100) { const n = Math.min(100, 1080 * px - y), strip = new Uint8ClampedArray(1920 * px * n * 4); fill(strip, y, n); page.set(strip, y * 1920 * px * 4); }
+  return { at, pixel: (x, y) => [...page.slice((y * 1920 * px + x) * 4, (y * 1920 * px + x) * 4 + 4)] };
+}
+
+test('a finished page is the light, and over it the picture with its soft edges', () => {
+  const light = [30, 20, 60], white = [255, 255, 255];
+  for (const [size, px] of [[FILM, 1], [WIDE, 1], [FILM, 2]]) {
+    const { at, pixel } = filmPage(light, white, size, px);
+    for (const [x, y] of [[100, 300], [700, 300], [900, 250], [1200, 400], [1500, 260], [1900, 290], [1900, 600], [1500, 680], [1800, 900], [0, 1079], [1919, 1079]]) {
+      const a = y < at.y + at.h && x >= at.x ? painter.opacityAt(x + 0.5, y + 0.5, at) : 0, got = pixel(x * px, y * px);
+      light.forEach((l, k) => assert.ok(Math.abs(got[k] - (l * (1 - a) + 255 * a)) <= 1.5, [size, px, x, y, got] + ' instead of ' + (l * (1 - a) + 255 * a)));
+      assert.strictEqual(got[3], 255);
+    }
+  }
+});
+
+test('behind the top bar a picture is calmer, further down it is as it was', () => {
+  const { pixel } = filmPage([0, 0, 0], [200, 200, 200], WIDE), bright = [5, 60, 120, 180, 240, 299].map(y => pixel(1900, y)[0]);
+  assert.ok(bright[0] > 70 && bright[0] < 95, String(bright));
+  for (let i = 1; i < 5; i++) assert.ok(bright[i] >= bright[i - 1], String(bright));
+  assert.deepStrictEqual(bright.slice(4), [200, 200]);
+});
+
 test('title logos look equally big, whatever their shape', () => {
   const max = { w: 560, h: 130, area: 34000 };
   const square = painter.logoSize(500, 500, max), line = painter.logoSize(867, 46, max), normal = painter.logoSize(900, 300, max);
@@ -349,6 +378,26 @@ test('no logo without one ground, without anything on it, or if it could not be 
   assert.strictEqual(painter.logoOf(icon((x, y) => (Math.hypot(x - 48, y - 48) < 30 ? [255, 255, 255, 255] : [0, 0, 0, 0])), N, N), null);
 });
 
+/* ---- when to paint ---- */
+test('a quick walk paints nothing: the focus has to rest longer than its keys are apart', () => {
+  // a held key and a quick thumb, never quite regular; on the TV 110 ms easily become 125
+  for (const gaps of [[110, 125, 108, 131, 112, 120, 140, 110], [150, 170, 145, 190, 160], [200, 185, 210, 190]]) {
+    const patience = createPatience(120, 230);
+    let now = 5000, wait = patience(now);
+    for (const [i, gap] of gaps.entries()) {
+      if (i) assert.ok(wait > gap, gap + ' ms after the last key, waited only ' + wait);
+      now += gap;
+      wait = patience(now);
+      assert.ok(wait <= 230, 'not longer than the text needs anyway: ' + wait);
+    }
+  }
+});
+
+test('after a single step the page is painted soon', () => {
+  const patience = createPatience(120, 230);
+  for (const now of [5000, 5400, 6100, 9000]) assert.strictEqual(patience(now), 120);
+});
+
 /* ---- who paints ---- */
 // Canvases that only remember what they were asked to do. What is read from them is a white bar on nothing.
 class ImageDouble {
@@ -360,10 +409,10 @@ async function watched(work) {
   globalThis.ImageData = ImageDouble;
   globalThis.createImageBitmap = async () => ({ width: 1200, height: 675, close() {} });
   globalThis.OffscreenCanvas = class {
-    constructor(width, height) { Object.assign(this, { width, height, calls: [], options: null, handedOver: false }); canvases.push(this); }
+    constructor(width, height) { Object.assign(this, { width, height, full: [width, height], calls: [], strips: [], options: null, handedOver: false }); canvases.push(this); }
     getContext(type, options) {
-      this.options = options || {};
-      return new Proxy({}, { get: (o, name) => (name in o ? o[name] : (...a) => { this.calls.push(name); return name === 'getImageData' ? bar(a[2], a[3]) : /^create/.test(name) ? { addColorStop() {} } : undefined; }) });
+      this.options = this.options || options || {};                                 // only the first call counts
+      return new Proxy({}, { get: (o, name) => (name in o ? o[name] : (...a) => { this.calls.push(name); if (name === 'putImageData') this.strips.push([a[2], a[0].height, a[0].width]); return name === 'getImageData' ? bar(a[2], a[3]) : /^create/.test(name) ? { addColorStop() {} } : undefined; }) });
     }
     transferToImageBitmap() { this.handedOver = true; return { width: this.width, height: this.height }; }
   };
@@ -371,23 +420,62 @@ async function watched(work) {
   return canvases;
 }
 
-test('the processor paints a page, the graphics chip only takes over the finished one', async () => {
-  // painted on the chip, one page held up everything that moves for as long as twenty frames
-  for (const job of [
-    { picture: {}, focus: [0.5, 0.4], logo: {}, letters: { w: 560, h: 150, area: 50000 }, px: 1 },
-    { cover: {}, at: { x: 1314, y: 146, w: 360, h: 360 }, px: 1 },
-    { sources: [{ x: 1494, y: 326, rgb: [255, 200, 90] }], px: 1 },
-    { icon: {}, size: 320, px: 1 }
-  ]) {
+const JOBS = [
+  { picture: {}, focus: [0.5, 0.4], logo: {}, letters: { w: 560, h: 150, area: 50000 }, px: 1 },
+  { cover: {}, at: { x: 1314, y: 146, w: 360, h: 360 }, px: 1 },
+  { sources: [{ x: 1494, y: 326, rgb: [255, 200, 90] }], px: 1 },
+  { icon: {}, size: 320, px: 1 }
+];
+
+test('the processor paints a page, the graphics chip only takes over the finished pixels', async () => {
+  // Painted on the chip, one page held up everything that moves for as long as twenty frames. And what the chip is given
+  // to draw it keeps: a page drawn from one canvas to the other was there twice.
+  for (const job of JOBS) {
     const canvases = await watched(() => painter.paint(job)), finished = canvases.filter(c => c.handedOver), what = Object.keys(job)[0];
     assert.strictEqual(finished.length, job.logo || job.cover ? 2 : 1, what);
-    for (const c of finished) assert.deepStrictEqual([c.calls, !!c.options.willReadFrequently], [['drawImage'], false], what);
+    for (const c of finished) assert.deepStrictEqual([[...new Set(c.calls)], !!c.options.willReadFrequently], [['putImageData'], false], what);
     for (const c of canvases) if (!c.handedOver) assert.strictEqual(c.options.willReadFrequently, true, what + ': ' + c.calls);
   }
 });
 
-// Painters beside the page. answers(n): what the n-th one hired says to a job: 'done', 'error' or nothing at all, 'broken' if
-// it does not even start. pass(ms) lets time go by.
+test('a page goes to the graphics chip in strips, every row once', async () => {
+  for (const job of JOBS) {
+    for (const c of (await watched(() => painter.paint(job))).filter(c => c.handedOver)) {
+      let next = 0;
+      for (const [y, rows, wide] of c.strips) { assert.deepStrictEqual([y, wide], [next, c.full[0]]); next += rows; }
+      assert.strictEqual(next, c.full[1]);
+      assert.ok(c.strips.every(([, rows, wide]) => rows * wide <= 300000), 'none takes long');
+    }
+  }
+});
+
+test('nothing a page was painted with stays in memory', async () => {
+  for (const job of JOBS) {
+    const open = new Set(), canvases = await watched(async () => {
+      globalThis.createImageBitmap = async () => { const b = { width: 1200, height: 675, close() { open.delete(b); } }; open.add(b); return b; };
+      await painter.paint(job);
+    });
+    assert.strictEqual(open.size, 0);
+    for (const c of canvases) assert.strictEqual(c.width * c.height, 0, Object.keys(job)[0] + ': ' + c.width + 'x' + c.height + ' ' + [...new Set(c.calls)]);
+  }
+});
+
+require('v8').setFlagsFromString('--expose-gc');
+const clearUp = require('vm').runInNewContext('gc');
+test('what a page was painted with is given back at once, not when somebody clears up some time', async () => {
+  // left to be collected, the pixels of a few pages took sixty megabytes on the TV
+  for (const job of JOBS) {
+    await watched(() => painter.paint(job));                // what is kept for all pages is there now
+    clearUp();
+    const before = process.memoryUsage().arrayBuffers, many = 3;
+    await watched(async () => { for (let i = 0; i < many; i++) await painter.paint(job); });
+    const left = (process.memoryUsage().arrayBuffers - before) / many / 1e6;
+    assert.ok(left < 0.3, Object.keys(job)[0] + ': ' + left.toFixed(1) + ' MB a page');
+  }
+});
+
+// Painters beside the page. answers(n): what the n-th one hired says to a job: 'done', 'error', 'later' (once finish() is
+// called) or nothing at all, 'broken' if it does not even start. pass(ms) lets time go by.
 async function studio(answers, work) {
   const hired = [], timers = new Map(), before = { Worker: globalThis.Worker, createObjectURL: URL.createObjectURL, document: globalThis.document, setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
   let clock = 0, count = 0;
@@ -404,6 +492,7 @@ async function studio(answers, work) {
     }
     postMessage({ id }) {
       this.jobs++;
+      this.finish = () => this.onmessage({ data: { id, made: { page: { width: 960, height: 540 }, ms: 5 } } });
       const data = { done: { id, made: { page: { width: 960, height: 540 }, ms: 5 } }, error: { id, error: 'not a picture' } }[this.says];
       if (data) Promise.resolve().then(() => { if (!this.gone) this.onmessage({ data }); });
     }
@@ -454,6 +543,58 @@ test('a painter that cannot start is not called again', async () => {
   assert.strictEqual(here, 1);
 });
 
+test('while an app is in front there is no painter, the next job calls one again', async () => {
+  const here = await studio(() => 'done', async ({ stage, job, hired, turns }) => {
+    assert.ok(await stage.page(job('a')));
+    stage.clear();
+    assert.deepStrictEqual(hired.map(w => w.gone), [true], 'the TV needs the memory');
+    const page = stage.page(job('b'));
+    await turns();
+    assert.ok(await page);
+    assert.deepStrictEqual(hired.map(w => w.gone), [true, false]);
+  });
+  assert.strictEqual(here, 0, 'nothing was painted in the page itself');
+});
+
+test('a painter that has nothing to do goes after a while, and what it was painting with goes with it', async () => {
+  const here = await studio(() => 'done', async ({ stage, job, hired, pass, turns }) => {
+    await stage.page(job('a'));
+    await pass(15000);
+    await stage.page(job('b'));
+    await pass(15000);
+    assert.deepStrictEqual(hired.map(w => w.gone), [false], 'there was something to do in between');
+    await pass(15000);
+    assert.deepStrictEqual(hired.map(w => w.gone), [true]);
+    assert.ok(await stage.page(job('c')));
+    assert.deepStrictEqual([hired.length, stage.times.worker], [2, true]);
+  });
+  assert.strictEqual(here, 0);
+});
+
+test('what was only to be prepared is not painted behind an app', async () => {
+  await studio(() => 'later', async ({ stage, job, hired, turns }) => {
+    stage.prepare(['a', 'b', 'c'].map(job));
+    await turns();
+    stage.clear();
+    hired[0].finish();
+    await turns();
+    assert.deepStrictEqual([hired.length, hired[0].jobs, hired[0].gone], [1, 1, true]);
+  });
+});
+
+test('a painter that is still busy when an app comes to the front finishes first', async () => {
+  const here = await studio(() => 'later', async ({ stage, job, hired, turns }) => {
+    const page = stage.page(job('a'));
+    await turns();
+    stage.clear();
+    assert.deepStrictEqual(hired.map(w => w.gone), [false]);
+    hired[0].finish();
+    assert.ok(await page);
+    assert.deepStrictEqual(hired.map(w => w.gone), [true]);
+  });
+  assert.strictEqual(here, 0);
+});
+
 test('a picture that cannot be painted is not tried by another painter', async () => {
   const here = await studio(() => 'error', async ({ stage, job, hired }) => {
     assert.strictEqual(await stage.page(job('a')), null);
@@ -469,22 +610,83 @@ async function theatre(work) {
   const moves = [], before = globalThis.document;
   globalThis.document = {
     createElement() {
-      const c = { style: {}, parent: null, getContext: () => ({ transferFromImageBitmap() {} }), remove() { if (c.parent) c.parent.children = c.parent.children.filter(o => o !== c); c.parent = null; }, get isConnected() { return !!c.parent; } };
+      const c = { style: {}, parent: null, getContext: () => ({ transferFromImageBitmap(b) { c.picture = b; } }), remove() { if (c.parent) c.parent.children = c.parent.children.filter(o => o !== c); c.parent = null; }, get isConnected() { return !!c.parent; } };
       c.animate = (frames, options) => { const m = { canvas: c, frames, options, rate: 1, running: true, onfinish: null, cancel() { m.running = false; }, updatePlaybackRate(r) { m.rate = r; } }; moves.push(m); return m; };
       return c;
     }
   };
-  const host = { children: [], appendChild(c) { c.remove(); c.parent = host; host.children = [...host.children, c]; } };
+  const host = { children: [], appendChild(c) { c.remove(); c.parent = host; host.children = [...host.children, c]; }, prepend(...cs) { for (const c of cs) { c.remove(); c.parent = host; } host.children = [...cs, ...host.children]; } };
   const at = ms => { for (const m of moves) if (m.running && m.options.duration / m.rate <= ms) { m.running = false; if (m.onfinish) m.onfinish(); } };
   try {
     await watched(async () => {
       const stage = createStage(host, 1), pages = [];
       for (const [i, key] of ['a', 'b', 'c'].entries()) pages.push(await stage.page({ key, sources: [{ x: 1494, y: 326, rgb: [80 * i, 120, 200] }] }));
-      const names = () => host.children.map(c => pages.find(p => p.canvas === c).key).join(' ');
-      work({ stage, pages, names, moves, at });
+      const names = (...more) => host.children.map(c => [...pages, ...more].find(p => p.canvas === c).key).join(' ');
+      await work({ stage, pages, names, moves, at });
     });
   } finally { globalThis.document = before; }
 }
+
+test('ready are the page on screen and what the next key may ask for, not every page there ever was', () => theatre(async ({ stage, pages: [a] }) => {
+  // the ones to the right and left, above and below, and the next title of the same app
+  const film = key => stage.page({ key, picture: 'data:image/jpeg;base64,AAAA' }), next = ['right', 'left', 'down', 'up', 'title'];
+  await film('old');
+  stage.show(await film('here'), '');
+  for (const key of next) await film(key);
+  for (const key of ['here', ...next]) assert.ok(stage.ready(key), key);
+  assert.strictEqual(stage.ready('old'), null);
+  assert.strictEqual(stage.ready(a.key), null);
+}));
+
+test('the way back stays ready: a page that is needed again does not make room for a new one', () => theatre(async ({ stage }) => {
+  const film = key => ({ key, picture: 'data:image/jpeg;base64,AAAA' }), go = async (to, around) => {
+    stage.show(await stage.page(film(to)), 'right');
+    stage.prepare(around.map(film));
+    for (let i = 0; i < 200 && !around.every(stage.ready); i++) await new Promise(r => setTimeout(r, 5));
+    assert.deepStrictEqual(around.filter(key => !stage.ready(key)), [], 'on ' + to);
+  };
+  await go('one', ['two', 'zero', 'one, next title', 'below one', 'above one']);
+  await go('two', ['three', 'one', 'two, next title', 'below two', 'above two']);
+}));
+
+test('a page that goes gives its place on the graphics chip back', () => theatre(async ({ stage, pages: [a, b, c], names }) => {
+  // a canvas that was on screen keeps its picture there, even without it, until it is on screen once more
+  stage.show(a, '');
+  stage.show(b, '');
+  stage.clear();
+  assert.deepStrictEqual([a, b, c].map(p => p.canvas.picture === null), [true, false, true]);
+  assert.strictEqual(names(), 'a b', 'a once more, blank and covered by b; c never was on screen');
+  await new Promise(r => setTimeout(r, 600));
+  assert.strictEqual(names(), 'b');
+}));
+
+test('a page that goes while the cards move waits for the next change of the page', () => theatre(async ({ stage, names, at }) => {
+  // each time something is put behind the cards or taken away, all their layers are gone through
+  const job = key => ({ key, picture: 'data:image/jpeg;base64,AAAA' }), old = await stage.page(job('old')), here = await stage.page(job('here'));
+  stage.show(old, '');
+  stage.show(here, '');
+  stage.prepare([]);                             // a key
+  for (const key of ['1', '2', '3', '4', '5']) await stage.page(job(key));
+  assert.deepStrictEqual([stage.ready('old'), old.canvas.picture], [null, null]);
+  assert.strictEqual(names(old, here), 'here');
+  const next = stage.ready('1');
+  stage.show(next, 'right');
+  assert.strictEqual(names(old, here, next), 'old here 1');
+  at(350);
+  assert.strictEqual(names(old, here, next), '1');
+  stage.prepare([job('6')]);                     // at rest it does not wait
+  for (let i = 0; i < 200 && !stage.ready('6'); i++) await new Promise(r => setTimeout(r, 5));
+  assert.deepStrictEqual([stage.ready('here'), names(old, here, next)], [null, 'here 1']);
+}));
+
+test('a light that was only passing goes as soon as it is covered', () => theatre(async ({ stage, pages: [a], at }) => {
+  const light = await stage.page({ key: 'a lamp while its slider moves', passing: true, sources: [{ x: 1494, y: 326, rgb: [200, 120, 80] }] });
+  stage.show(light, '');
+  stage.show(a, 'stay');
+  assert.ok(light.canvas.picture, 'it still is behind the new one');
+  at(350);
+  assert.strictEqual(light.canvas.picture, null);
+}));
 
 test('a page fades in over the old one, which goes as soon as it is covered', () => theatre(({ stage, pages: [a, b], names, moves, at }) => {
   stage.show(a, '');

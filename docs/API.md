@@ -59,7 +59,7 @@ Exceptions: smart-home routes answer `{"error": ...}`, `/api/command` answers `{
 
 ### `GET /api` (also `/`)
 ```json
-{"service": "Modern LG Hub Backend", "version": "2.7.0", "launcher_version": "4.0.0",
+{"service": "Modern LG Hub Backend", "version": "2.7.0", "launcher_version": "4.0.1",
  "status": "online", "has_gemini_key": true, "has_key": true, "token_required": false,
  "features": ["state", "icon-etag", "smarthome-set", "long-enter", "weather-cache", "spotify-ambient", "toast", "titles"]}
 ```

@@ -47,7 +47,7 @@
   const SHIFT_MS = 90000;          // pixel shift interval (OLED care)
   const VIEW_W = 1920, SIDE = 96;
   // The billboard follows the focus once it rests this long (the cards move .44 s; a large change while they still move
-  // costs frames). Its page is painted ahead: PREP_MS after the last key, so a held key (every ~110 ms) paints nothing.
+  // costs frames). Its page is painted ahead, PREP_MS after a single step. In a quick walk later, so that it paints nothing.
   const BB_REST_MS = 230, PREP_MS = 120;
   const WAIT_MS = 900;             // a picture that takes longer: the app's own page comes first, the picture later
   const MARK_MS = 300;             // and this much longer for the icon or logo that belongs to it
@@ -1072,16 +1072,18 @@
   let bbShown = '';                // what is written on it ('film|…', 'lamp|…'); '' while the old text is on its way out
   let bbBusy = false, bbSeq = 0, bbTimer = 0, prepTimer = 0, idleTimer = 0;
   const LEAVE_MS = 105;            // the old text needs this long to go (style.css, .out)
+  const patience = window.Stage.createPatience(PREP_MS, BB_REST_MS);
 
   // The focus moved: the billboard follows once it rests. Nothing large happens before that.
   function scheduleBillboard(key) {
     for (const t of [bbTimer, prepTimer, idleTimer, roundTimer]) clearTimeout(t);
+    const rested = patience(performance.now());
     stage.hurry();                 // a page that is still fading in must not run along with the cards
     stage.prepare([]);
     bbSeq++;                       // a change that was under way is outdated
     bbBusy = false;
     if (key === bbKey && bbShown) { rest(billboardInfo(key)); return; }
-    prepTimer = setTimeout(() => { const info = focusId === key && billboardInfo(key); if (info) { if (info.badge) stage.page(markJob(info)); stage.page(info.job); } }, PREP_MS);
+    prepTimer = setTimeout(() => { const info = focusId === key && billboardInfo(key); if (info) { if (info.badge) stage.page(markJob(info)); stage.page(info.job); } }, rested);
     bbTimer = setTimeout(() => showBillboard(key, true), BB_REST_MS);
   }
 
@@ -1505,6 +1507,10 @@
     return artShare(look);
   }
 
+  // Nothing is seen of the hub any more, and the app needs memory: the other pages go. Not later: they only leave the
+  // graphics chip while the hub still draws.
+  const covered = () => { plateAnims[0].onfinish = () => stage.clear(); };
+
   function growPlate(el, iconHtml) {
     stopPlate();
     const r = el && (restingRect(el.dataset.key) || el.getBoundingClientRect());
@@ -1517,12 +1523,14 @@
     if (!r) {                          // started from the top bar or a menu: a plain fade
       plateAnims = [launchEl.animate([{ transform: FULL, opacity: 0 }, { transform: FULL, opacity: 1 }], Object.assign({}, opts, { duration: 260 })),
         launchArt.animate([{ transform: artAt(VIEW_W / 2, 540, ART * 0.8), opacity: 0 }, { transform: rest, opacity: 1 }], opts)];
+      covered();
       return;
     }
     const from = share ? artAt(r.left + r.width / 2, r.top + r.height / 2, r.height * share) : artAt(r.left + r.width * 0.2, r.top + r.height / 2, 90);
     plateAnims = [launchEl.animate([{ transform: plateAt(r) }, { transform: FULL }], opts),
       launchPlate.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 280, easing: 'ease-out', fill: 'both' }),
       launchArt.animate([{ transform: from }, { transform: rest }], opts)];
+    covered();
   }
 
   // Back into the card that has the focus now (Home may have moved it to the first card in the same moment):

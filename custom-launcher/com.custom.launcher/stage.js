@@ -24,11 +24,31 @@
     // Everything is painted by the processor: on the graphics chip one page takes as long as twenty frames, and all that
     // moves would wait for it. This way it only keeps a core busy that has nothing else to do.
     const pen = (c, opaque) => c.getContext('2d', { willReadFrequently: true, alpha: !opaque });
-    function bitmapOf(c, opaque) {               // finished: only now it goes to the graphics chip, and is there when it is shown
-      if (!c.transferToImageBitmap) return createImageBitmap(c);
-      const out = canvas(c.width, c.height);
-      out.getContext('2d', { alpha: !opaque }).drawImage(c, 0, 0);
-      return out.transferToImageBitmap();
+    // Canvases and arrays are given back at once. Waiting to be collected, what a few pages were painted with takes a
+    // hundred megabytes.
+    const free = (...used) => { for (const u of used) if (!u.buffer) u.width = u.height = 0; else if (u.length && u.buffer.transfer) u.buffer.transfer(0); };
+
+    // Finished: now it goes to the graphics chip, and is there when it is shown. As pixels, not drawn from canvas to canvas:
+    // the chip keeps a copy of what it is given to draw, and every page would be there twice. In strips, so that the
+    // pixels of a whole page never lie about. fill(strip, y, n) writes n rows from y on into the strip, as RGBA.
+    const STRIP = 128;
+    let sheet = new Uint8ClampedArray(0);        // one strip, the same for all pages
+    async function handOver(w, h, opaque, fill) {
+      const out = canvas(w, h), x = out.getContext('2d', { alpha: !opaque });
+      if (sheet.length < w * STRIP * 4) sheet = new Uint8ClampedArray(w * STRIP * 4);
+      for (let y = 0; y < h; y += STRIP) {
+        const n = Math.min(STRIP, h - y), strip = sheet.subarray(0, w * n * 4);
+        fill(strip, y, n);
+        x.putImageData(new ImageData(strip, w, n), 0, y);
+      }
+      const bitmap = out.transferToImageBitmap ? out.transferToImageBitmap() : await createImageBitmap(out);
+      free(out);
+      return bitmap;
+    }
+    async function bitmapOf(c, opaque) {
+      const x = c.getContext('2d'), bitmap = await handOver(c.width, c.height, opaque, (strip, y, n) => { const { data } = x.getImageData(0, y, c.width, n); strip.set(data); free(data); });
+      free(c);
+      return bitmap;
     }
 
     /* ---- where a picture lies ---- */
@@ -38,11 +58,29 @@
       return { x: W - wide, y: Math.round(clamp(262 - fy * high, -70, 110)), w: wide, h: high };
     }
     // how much of the picture shows at a point of the page: soft towards the text and towards the rows
-    const fadeX = at => { const from = Math.max(at.x, TEXT_END - 300); return [from, from + 762]; };
-    const fadeY = at => [300, at.y + at.h];
-    function opacityAt(x, y, at) {
-      const [x0, x1] = fadeX(at), [y0, y1] = fadeY(at);
-      return smoother((x - x0) / (x1 - x0)) * (1 - smoother((y - y0) / (y1 - y0)));
+    const across = (x, at) => smoother((x - Math.max(at.x, TEXT_END - 300)) / 762), down = (y, at) => 1 - smoother((y - 300) / (at.y + at.h - 300));
+    const opacityAt = (x, y, at) => across(x, at) * down(y, at);
+    const calm = y => { const t = clamp(y / 230, 0, 1); return 1 - 0.62 * (1 - t) * (1 - t); };          // it is darker behind the top bar
+
+    // Fills the strips of a finished page: the light, twice as large (it changes so slowly that no pixel shows), and over it
+    // the picture with its soft edges. shot(y, n): rows of the picture as RGBA, from its left edge to that of the page.
+    function filmRows(light, at, px, shot) {
+      const w = Math.round(W * px), left = Math.round(Math.max(0, Math.floor(at.x)) * px), high = Math.round((at.y + at.h) * px), under = new Uint32Array(light.buffer);
+      const column = Int32Array.from({ length: w }, (_, x) => x / px / 2), shown = Float32Array.from({ length: w - left }, (_, x) => across((left + x + 0.5) / px, at));
+      return (strip, from, n) => {
+        const out = new Uint32Array(strip.buffer), rows = Math.min(high, from + n) - from, data = rows > 0 ? shot(from, rows) : null;
+        for (let y = from, p = 0, s = 0; y < from + n; y++) {
+          const row = Math.floor(y / px / 2) * W / 2, end = y < high ? left : w;
+          for (let x = 0; x < end; x++) out[p++] = under[row + column[x]];
+          if (y >= high) continue;
+          const here = down((y + 0.5) / px, at), bright = calm((y + 0.5) / px);
+          for (let x = left; x < w; x++, s += 4) {
+            const a = shown[x - left] * here, b = 1 - a, k = a * bright, l = under[row + column[x]];           // l: 0xAABBGGRR
+            out[p++] = -16777216 | (((l >> 16 & 255) * b + data[s + 2] * k + 0.5) << 16) | (((l >> 8 & 255) * b + data[s + 1] * k + 0.5) << 8) | ((l & 255) * b + data[s] * k + 0.5);
+          }
+        }
+        if (data) free(data);
+      };
     }
 
     /* ---- colour ---- */
@@ -112,7 +150,7 @@
     // colour turns all the way from the lamp to the dark, not in one ring.
     const LO = Math.log(0.006), HI = Math.log(0.24);
     const glow = level => smooth(LO, HI, Math.log(level + 1e-5));
-    function blur(src, r) {                      // box, both ways, edges repeated
+    function blur(src, r) {                      // in place: box, both ways, edges repeated
       const out = new Float32Array(src.length), n = 2 * r + 1;
       const pass = (from, to, len, count, step, next) => {
         for (let l = 0; l < count; l++) for (let c = 0; c < 3; c++) {
@@ -123,9 +161,9 @@
         }
       };
       pass(src, out, GW, GH, 3, GW * 3);
-      const down = new Float32Array(src.length);
-      pass(out, down, GH, GW, GW * 3, 3);
-      return down;
+      pass(out, src, GH, GW, GW * 3, 3);
+      free(out);
+      return src;
     }
 
     const FIELD = {
@@ -208,6 +246,7 @@
           out[p + 3] = 255;
         }
       }
+      free(line, tone, first, weight);
       return out;
     }
 
@@ -237,10 +276,11 @@
     // drawn without its empty border; dark letters in white, dull ones a little lighter
     async function lettering(blob, max, px) {
       const bmp = await createImageBitmap(blob), k = Math.min(1, 480 / Math.max(bmp.width, bmp.height)), w = Math.max(1, Math.round(bmp.width * k)), h = Math.max(1, Math.round(bmp.height * k));
-      const x = pen(canvas(w, h));
+      const small = canvas(w, h), x = pen(small);
       x.drawImage(bmp, 0, 0, w, h);
-      const ink = inkOf(x.getImageData(0, 0, w, h).data, w, h);
-      if (!ink || (ink.light < 0.3 && ink.share > 0.04)) return null;             // dark with light parts: cannot be made readable
+      const { data } = x.getImageData(0, 0, w, h), ink = inkOf(data, w, h);
+      free(small, data);
+      if (!ink || (ink.light < 0.3 && ink.share > 0.04)) { bmp.close(); return null; }             // dark with light parts: cannot be made readable
       const size = logoSize(ink.w / k, ink.h / k, max), c = canvas(Math.ceil(size.w * px), Math.ceil(size.h * px)), y = pen(c);
       y.imageSmoothingQuality = 'high';
       y.drawImage(bmp, ink.x / k, ink.y / k, ink.w / k, ink.h / k, 0, 0, c.width, c.height);
@@ -263,6 +303,7 @@
         const one = new Float32Array(src.length), both = new Float32Array(src.length);
         for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w * 4; x++, i++) one[i] = pick(src[i], src[x > 3 ? i - 4 : i], src[x < w * 4 - 4 ? i + 4 : i]);
         for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w * 4; x++, i++) both[i] = pick(one[i], one[y ? i - w * 4 : i], one[y < h - 1 ? i + w * 4 : i]);
+        free(one);
         return both;
       };
       const cubic = t => [-0.5 * t + t * t - 0.5 * t * t * t, 1 - 2.5 * t * t + 1.5 * t * t * t, 0.5 * t + 2 * t * t - 1.5 * t * t * t, -0.5 * t * t + 0.5 * t * t * t], linear = t => [0, 1 - t, t, 0];
@@ -277,9 +318,10 @@
           const { at, k: [ka, kb, kc, kd] } = ty[y], [a, b, c, d] = at.map(r => r * W * 4);
           for (let x = 0; x < W * 4; x++) out[o++] = wide[a + x] * ka + wide[b + x] * kb + wide[c + x] * kc + wide[d + x] * kd;
         }
+        free(from, wide);
         return out;
       };
-      const up = scale(src, cubic), low = scale(close(Math.min), linear), high = scale(close(Math.max), linear), out = new Uint8ClampedArray(W * H * 4);
+      const low = scale(close(Math.min), linear), high = scale(close(Math.max), linear), up = scale(src, cubic), out = new Uint8ClampedArray(W * H * 4);
       const value = i => { const span = high[i] - low[i]; if (span < 1) return up[i]; const t = clamp((clamp((up[i] - low[i]) / span, 0, 1) - 0.5) * steep + 0.5, 0, 1); return low[i] + span * t * t * (3 - 2 * t); };
       for (let i = 0; i < out.length; i += 4) {
         const a = value(i + 3);
@@ -287,6 +329,7 @@
         for (let q = 0; q < 3; q++) out[i + q] = value(i + q) * 255 / a;
         out[i + 3] = a;
       }
+      free(low, high, up);
       return out;
     }
 
@@ -335,15 +378,17 @@
       if (x1 < 0 || dark > ink * 0.1) return null;
       const cw = x1 - x0 + 1, ch = y1 - y0 + 1, data = new Uint8ClampedArray(cw * ch * 4);
       for (let y = 0; y < ch; y++) data.set(out.subarray(((y0 + y) * w + x0) * 4, ((y0 + y) * w + x0 + cw) * 4), y * cw * 4);
+      free(away, strong, out);
       return { w: cw, h: ch, data };
     }
 
     // the whole icon in a square, as large as it fits. room: {w, h, area}: only its logo, as lettering of that size
     async function iconAt(blob, size, room, px) {
-      const bmp = await createImageBitmap(blob), x = pen(canvas(bmp.width, bmp.height));
+      const bmp = await createImageBitmap(blob), plain = canvas(bmp.width, bmp.height), x = pen(plain);
       x.drawImage(bmp, 0, 0);
       const all = { w: bmp.width, h: bmp.height, data: x.getImageData(0, 0, bmp.width, bmp.height).data }, from = room ? logoOf(all.data, all.w, all.h) : all;
       bmp.close();
+      free(plain);
       if (!from) return { page: null };
       const full = size / Math.max(from.w, from.h), to = room ? logoSize(from.w, from.h, room) : { w: from.w * full, h: from.h * full }, w = Math.round(to.w * px), h = Math.round(to.h * px);
       const c = room ? canvas(w, h) : canvas(size * px, size * px), y = pen(c), left = (c.width - w) >> 1, top = (c.height - h) >> 1;
@@ -353,54 +398,45 @@
         pen(s).putImageData(new ImageData(from.data, from.w, from.h), 0, 0);
         y.imageSmoothingQuality = 'high';
         y.drawImage(s, left, top, w, h);
+        free(s);
       }
+      free(all.data, from.data);
       const bitmap = await bitmapOf(c);
       return room ? { page: null, letters: { bitmap, w: to.w, h: to.h } } : { page: bitmap };
     }
 
     /* ---- one page ---- */
     function smallOf(bmp) {
-      const x = pen(canvas(SMALL.w, SMALL.h));
+      const c = canvas(SMALL.w, SMALL.h), x = pen(c);
       x.imageSmoothingQuality = 'high';
       x.drawImage(bmp, 0, 0, SMALL.w, SMALL.h);
-      return x.getImageData(0, 0, SMALL.w, SMALL.h).data;
+      const { data } = x.getImageData(0, 0, SMALL.w, SMALL.h);
+      free(c);
+      return data;
     }
 
-    function lightCanvas(grid) {                 // half the size of the page is enough: there is no edge in it
-      const c = canvas(W / 2, H / 2);
-      pen(c, true).putImageData(new ImageData(develop(grid, W / 2, H / 2), W / 2, H / 2), 0, 0);
-      return c;
+    function lightOf(grid) {                     // half the size of a page is enough: there is no edge in it
+      const light = develop(grid, W / 2, H / 2);
+      free(grid);
+      return light;
+    }
+    function lightPage(grid) {
+      const light = lightOf(grid), page = handOver(W / 2, H / 2, true, (strip, y, n) => strip.set(light.subarray(y * W * 2, (y + n) * W * 2)));
+      free(light);
+      return page;
     }
 
-    function drawPicture(x, bmp, at, px) {       // the picture with its soft edges, over the light
-      const left = Math.max(0, Math.floor(at.x)), w = W - left, h = Math.round(at.y + at.h), c = canvas(Math.ceil(w * px), Math.ceil(h * px)), y = pen(c);
+    function shotOf(bmp, at, px) {               // the picture in the size it has on the page, down to its lower edge
+      const left = Math.max(0, Math.floor(at.x)), c = canvas(Math.round(W * px) - Math.round(left * px), Math.round((at.y + at.h) * px)), y = pen(c);
       y.imageSmoothingQuality = 'high';
       y.scale(px, px);
       y.drawImage(bmp, at.x - left, at.y, at.w, at.h);
       if (at.y > 0) {                            // it starts lower: its upper part goes on as in a mirror, behind the top bar
         const part = Math.min(bmp.height, Math.ceil(at.y / at.h * bmp.height));
-        y.save();
         y.scale(1, -1);
         y.drawImage(bmp, 0, 0, bmp.width, part, at.x - left, -at.y, at.w, part * at.h / bmp.height);
-        y.restore();
       }
-      const fade = (g, alpha, x, y0, w, h) => {  // only where something fades: the rest would stay as it is and cost as much
-        for (let i = 0; i <= 20; i++) g.addColorStop(i / 20, 'rgba(0,0,0,' + alpha(i / 20).toFixed(4) + ')');
-        y.save();
-        y.beginPath();
-        y.rect(x, y0, w, h);
-        y.clip();
-        y.fillStyle = g;
-        y.fillRect(x, y0, w, h);
-        y.restore();
-      };
-      const [x0, x1] = fadeX(at), [y0, y1] = fadeY(at);
-      y.globalCompositeOperation = 'destination-in';
-      fade(y.createLinearGradient(x0 - left, 0, x1 - left, 0), smoother, 0, 0, x1 - left, h);
-      fade(y.createLinearGradient(0, y0, 0, y1), t => 1 - smoother(t), 0, y0, w, h - y0);
-      y.globalCompositeOperation = 'source-atop';                                  // calmer behind the top bar
-      fade(y.createLinearGradient(0, 0, 0, 230), t => 0.62 * (1 - t) * (1 - t), 0, 0, w, 230);
-      x.drawImage(c, left, 0, w, h);
+      return c;
     }
 
     // job: { px, picture, focus, logo, letters: {w, h, area} } a film or a photo
@@ -410,27 +446,23 @@
     //      { px, icon, letters: {w, h, area} }                 only its logo; no letters come back if it has none
     async function paint(job) {
       if (job.icon) return iconAt(job.icon, job.size, job.letters, job.px);
-      if (job.sources) return { page: await bitmapOf(lightCanvas(colourLight(job.sources)), true), dialog: dialog(job.sources[0].rgb) };
+      if (job.sources) return { page: await lightPage(colourLight(job.sources)), dialog: dialog(job.sources[0].rgb) };
       const bmp = await createImageBitmap(job.picture || job.cover), small = smallOf(bmp), main = roomColour(small), ground = dialog(main, main.vivid);
       if (job.cover) {
-        const page = lightCanvas(pictureLight(small, job.at, 'object')), c = canvas(job.at.w * job.px, job.at.h * job.px), side = Math.min(bmp.width, bmp.height), y = pen(c, true);
+        const c = canvas(job.at.w * job.px, job.at.h * job.px), side = Math.min(bmp.width, bmp.height), y = pen(c, true);
         y.imageSmoothingQuality = 'high';
         y.drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, c.width, c.height);
         bmp.close();
-        return { page: await bitmapOf(page, true), cover: await bitmapOf(c, true), dialog: ground };
+        return { page: await lightPage(pictureLight(small, job.at, 'object')), cover: await bitmapOf(c, true), dialog: ground };
       }
-      const at = place(bmp.width, bmp.height, job.focus), light = lightCanvas(pictureLight(small, at, 'scene'));
-      const c = canvas(W * job.px, H * job.px), x = pen(c, true);
-      x.scale(job.px, job.px);
-      x.imageSmoothingEnabled = false;           // the light changes so slowly that no pixel shows, and it is seven times as quick
-      x.drawImage(light, 0, 0, W, H);
-      x.imageSmoothingEnabled = true;
-      drawPicture(x, bmp, at, job.px);
+      const at = place(bmp.width, bmp.height, job.focus), shot = shotOf(bmp, at, job.px), x = shot.getContext('2d'), light = lightOf(pictureLight(small, at, 'scene'));
       bmp.close();
-      return { page: await bitmapOf(c, true), letters: job.logo ? await lettering(job.logo, job.letters, job.px).catch(() => null) : null, dialog: ground };
+      const page = await handOver(Math.round(W * job.px), Math.round(H * job.px), true, filmRows(light, at, job.px, (y, n) => x.getImageData(0, y, shot.width, n).data));
+      free(shot, light);
+      return { page, letters: job.logo ? await lettering(job.logo, job.letters, job.px).catch(() => null) : null, dialog: ground };
     }
 
-    return { GW, GH, SMALL, place, opacityAt, seen, shades, dialog, roomColour, pictureLight, colourLight, develop, logoSize, inkOf, enlarge, logoOf, paint };
+    return { GW, GH, SMALL, place, opacityAt, filmRows, seen, shades, dialog, roomColour, pictureLight, colourLight, develop, logoSize, inkOf, enlarge, logoOf, paint };
   }
 
   /* ---------- finished pages, the ones used last ---------- */
@@ -508,50 +540,66 @@
   // less than a pixel.
   const FADE = { duration: 340, easing: 'cubic-bezier(.3, .6, .4, 1)' }, GLIDE = { duration: 420, easing: 'cubic-bezier(.3, .6, .4, 1)' };
   const DRIFT = 26, SWELL = 1.03;                // px the new page glides while it fades in, from where the focus went. It starts larger by enough to cover the screen all the way
-  const MEMORY = 64e6;                           // finished pages kept ready: 7 pictures or 30 plain lights (at one pixel per CSS pixel)
+  const MEMORY = 50e6;                           // finished pages kept ready: 6 pictures (the one on screen, its four neighbours, its next title) or 24 plain lights, at one pixel per CSS pixel
+
+  const IDLE = 20000;                            // ms without a job, then the painter goes
 
   // host: the element behind everything. px: pixels per CSS pixel.
   function createStage(host, px) {
-    let worker = null, painter = null, sent = 0, silent = 0;
+    // The painter works beside the page, in a worker. It goes when an app comes to the front, or when there was nothing to
+    // paint for a while, and with it all it was painting with. The next job calls a new one.
+    let worker = null, able = true, leaving = false, idle = 0, script = '', painter = null, sent = 0, silent = 0;
     const open = new Map();                      // number of a job in the worker -> { resolve, reject, timer }
     function answer(id, made, error) {
       const job = open.get(id);
       if (!job) return;
       open.delete(id);
       clearTimeout(job.timer);
-      if (error) job.reject(new Error(error)); else job.resolve(made);
+      if (error) job.reject(error); else job.resolve(made);
+      if (leaving) leave(); else if (!open.size) idle = setTimeout(leave, IDLE);
     }
     function hire() {
       try {
-        const code = 'const painter = (' + createPainter + ')();' +
+        script = script || URL.createObjectURL(new Blob(['const painter = (' + createPainter + ')();' +
           'onmessage = async e => { const { id, job } = e.data; try { const t = performance.now(), made = await painter.paint(job); made.ms = Math.round(performance.now() - t);' +
-          ' postMessage({ id, made }, [made.page, made.cover, made.letters && made.letters.bitmap].filter(Boolean)); } catch (err) { postMessage({ id, error: String(err) }); } };';
-        const hired = worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
+          ' postMessage({ id, made }, [made.page, made.cover, made.letters && made.letters.bitmap].filter(Boolean)); } catch (err) { postMessage({ id, error: String(err) }); } };'], { type: 'text/javascript' }));
+        const hired = worker = new Worker(script);
         hired.onerror = () => { if (worker === hired) dismiss(false); };                    // it could not start
-        hired.onmessage = e => { silent = 0; answer(e.data.id, e.data.made, e.data.error); };
-      } catch (e) { worker = null; }
+        hired.onmessage = e => { silent = 0; answer(e.data.id, e.data.made, e.data.error && new Error(e.data.error)); };
+      } catch (e) { able = false; }
+    }
+    function leave() {
+      leaving = open.size > 0;                   // it finishes first
+      if (leaving || !worker) return;
+      worker.terminate();
+      worker = null;
     }
     // The worker does not answer. The TV may have stopped the whole page while an app was in front: then the time was up
     // before the worker had any. So a new one gets the jobs. Three in a row, or one that cannot start: from now on the
     // page paints by itself.
+    const GONE = new Error('no worker');
     function dismiss(again) {
       worker.terminate();
       worker = null;
-      if (again && ++silent < 3) hire();
-      for (const id of [...open.keys()]) answer(id, null, 'no worker');
+      able = again && ++silent < 3;
+      for (const id of [...open.keys()]) answer(id, null, GONE);
     }
     hire();
 
     async function paint(job) {
-      while (worker) {
+      leaving = false;
+      clearTimeout(idle);
+      while (able) {
+        if (!worker) hire();
         const asked = worker;
+        if (!asked) break;
         try {
           return await new Promise((resolve, reject) => {
             const id = ++sent;
             open.set(id, { resolve, reject, timer: setTimeout(() => dismiss(true), 6000) });
             asked.postMessage({ id, job });
           });
-        } catch (e) { if (worker === asked) throw e; }       // the picture itself is the trouble
+        } catch (e) { if (e !== GONE) throw e; }             // else the picture itself is the trouble
       }
       painter = painter || createPainter();
       return painter.paint(job);
@@ -565,7 +613,26 @@
       c.getContext('bitmaprenderer', { alpha: !opaque }).transferFromImageBitmap(bitmap);
       return c;
     }
-    const free = page => { for (const c of [page.canvas, page.cover, page.letters]) if (c && !c.isConnected) { c.width = 1; c.height = 1; } };
+    // A page that is not kept keeps its place on the graphics chip until somebody clears up some time. A blank canvas gives
+    // it back at once, but not one that was on screen: it has to go there once more, blank, behind the others. While the
+    // cards move this waits for the next page, because each change here makes the browser go through all their layers.
+    let blank = [], resting = false;
+    function free(page) {
+      for (const c of [page.canvas, page.cover, page.letters]) {
+        if (!c || c.isConnected) continue;
+        c.width = c.height = 1;
+        c.getContext('bitmaprenderer').transferFromImageBitmap(null);
+        if (c === page.canvas && page.seen) blank.push(c);
+      }
+      if (resting) wipe();
+    }
+    function wipe() {
+      const gone = blank;
+      if (!gone.length) return;
+      blank = [];
+      host.prepend(...gone);
+      setTimeout(() => { for (const c of gone) c.remove(); }, 500);
+    }
 
     const shelf = createShelf(MEMORY * px * px, free);
     // job: { key, picture | cover | sources | icon, ... }, pictures as URLs
@@ -578,7 +645,7 @@
       const page = { key: job.key, canvas: made.page && canvasOf(made.page, icon ? 'page-icon' : 'page-light', !icon), cover: made.cover ? canvasOf(made.cover, 'page-cover', true) : null, letters: null, dialog: made.dialog ? 'rgb(' + made.dialog.join(',') + ')' : '' };
       if (made.letters) { page.letters = canvasOf(made.letters.bitmap, 'page-letters', false); page.letters.style.width = made.letters.w.toFixed(1) + 'px'; page.letters.style.height = made.letters.h.toFixed(1) + 'px'; }
       page.size = [page.canvas, page.cover, page.letters].reduce((sum, c) => sum + (c ? c.width * c.height * 4 : 0), 0);
-      api.times = { key: job.key, ms: made.ms || 0, worker: !!worker };
+      api.times = { key: job.key, ms: made.ms || 0, worker: able };
       if (!job.passing) shelf.put(job.key, page);
       return page;
     }
@@ -586,8 +653,12 @@
     // both are wanted at the same time.
     const pictures = createQueue(make), lights = createQueue(make), icons = createQueue(make), queueOf = job => (job.icon ? icons : job.sources ? lights : pictures);
 
-    let shown = null, moves = [];
-    const alone = () => { for (const c of [...host.children]) if (!shown || c !== shown.canvas) c.remove(); };
+    let shown = null, under = null, moves = [];
+    function alone() {                           // the new page covers everything
+      for (const c of [...host.children]) if (!shown || c !== shown.canvas) c.remove();
+      if (under && !shelf.has(under.key)) free(under);
+      under = null;
+    }
     function settle() {                          // end of a change: one page is left, in its place
       for (const m of moves) { m.onfinish = null; m.cancel(); }
       moves = [];
@@ -599,16 +670,24 @@
       get shown() { return shown ? shown.key : ''; },
       ready: key => shelf.get(key),
       page(job) { const p = shelf.get(job.key); return p ? Promise.resolve(p) : queueOf(job).want(job); },
-      prepare(jobs) { const open = jobs.filter(j => j && !shelf.has(j.key)); for (const q of [pictures, lights, icons]) q.prepare(open.filter(j => queueOf(j) === q)); },
+      prepare(jobs) {                            // none: a key was pressed, the cards move
+        const open = jobs.filter(j => j && !shelf.get(j.key));             // get, not has: a page that is needed again must not be the next to go
+        resting = jobs.length > 0;
+        for (const q of [pictures, lights, icons]) q.prepare(open.filter(j => queueOf(j) === q));
+      },
       // heading: the direction the focus went, 'stay' for a change in the same place ('' : replaced at once)
       show(page, heading) {
         if (!page || (shown && shown.canvas === page.canvas)) return;
-        const before = shown;
         settle();
+        const still = !shown || !heading || api.lite;                     // simply there
+        under = shown;
         shown = page;
+        page.seen = true;
         shelf.keep(page.key);
         host.appendChild(page.canvas);
-        if (!before || !heading || api.lite) { settle(); if (before && !shelf.has(before.key)) free(before); return; }
+        if (still) settle();
+        wipe();
+        if (still) return;
         const [dx, dy] = { left: [-DRIFT, 0], right: [DRIFT, 0], up: [0, -DRIFT / 2], down: [0, DRIFT / 2], stay: [0, 0] }[heading];
         const fade = page.canvas.animate([{ opacity: 0 }, { opacity: 1 }], FADE);
         const glide = page.canvas.animate([{ transform: 'translate(' + dx + 'px,' + dy + 'px) scale(' + (heading === 'stay' ? 1 : SWELL) + ')' }, { transform: 'none' }], GLIDE);
@@ -617,11 +696,22 @@
         moves = [fade, glide];
       },
       hurry() { for (const m of moves) m.updatePlaybackRate(5); },      // a key while fading: cards and a large fade must not run together
-      clear() { settle(); shelf.clear(); }                     // an app is in front: keep only what is on screen
+      clear() { settle(); api.prepare([]); shelf.clear(); wipe(); leave(); }               // an app is in front: keep only what is on screen
     };
     return api;
   }
 
-  const Stage = { createStage, createShelf, createQueue, createPainter };
+  // How long the focus has to rest before its page is painted: soon after a single step. In a quick walk longer than its
+  // keys are apart, or each of them would paint a page that nobody gets to see. late: then it is needed anyway.
+  function createPatience(soon, late) {
+    let last = -Infinity;
+    return now => {
+      const gap = now - last;
+      last = now;
+      return gap < late ? Math.min(late, Math.max(soon, gap * 1.5)) : soon;
+    };
+  }
+
+  const Stage = { createStage, createShelf, createQueue, createPainter, createPatience };
   if (typeof module === 'object') { Stage.painter = createPainter(); module.exports = Stage; } else root.Stage = Stage;
 })(typeof window === 'object' ? window : globalThis);
