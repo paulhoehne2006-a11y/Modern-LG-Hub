@@ -1560,6 +1560,7 @@
   function restoreView() {
     clearTimeout(leaveTimer);
     if (plateUp) requestAnimationFrame(shrinkPlate);
+    if (bbShown && bbKey === focusId) rest(billboardInfo(bbKey));      // the pages for the next key went when the app came
   }
 
   function launchId(id, title, el, params, iconHtml) {
