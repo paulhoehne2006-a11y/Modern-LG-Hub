@@ -519,8 +519,8 @@ class LGTV:
 
     @staticmethod
     def power_off() -> Dict[str, Any]:
-        """Turns the TV into standby."""
-        res = luna_call("luna://com.webos.service.tvpower/power/powerOff", {})
+        """Turns the TV into standby. The power service expects a reason, like from LG's own remote."""
+        res = luna_call("luna://com.webos.service.tvpower/power/powerOff", {"reason": "remoteKey"})
         return {"action": "power_off", "success": res.get("returnValue", False)}
 
     @staticmethod

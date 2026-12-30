@@ -241,6 +241,112 @@ class LifeEventTest(LauncherdBase):
         self.assertEqual(self.bus.fired, [])
 
 
+class WakeTest(LauncherdBase):
+    """Switching the TV on is no boot: it only leaves standby, with the last input in front."""
+
+    def setUp(self):
+        super().setUp()
+        self.st = launcherd.State()
+        self.st.usage = {}
+        self.clock = 1000.0
+        p = mock.patch.object(launcherd.time, "monotonic", lambda: self.clock)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def power(self, state, **extra):
+        launcherd.on_power_event(self.st, dict({"returnValue": True, "state": state}, **extra))
+
+    def tick(self, seconds=30.0):
+        """What the main loop does until the wake is settled."""
+        end = self.clock + seconds
+        while self.st.wake_until and self.clock < end:
+            launcherd.wake_tick(self.st)
+            self.clock += launcherd.WAKE_CHECK
+
+    def wake(self):
+        self.power("Active Standby")
+        self.power("Active Standby", processing="Request Power On")
+        self.power("Active")
+
+    def test_hdmi_after_standby_opens_the_hub(self):
+        self.bus.foreground = "com.webos.app.hdmi1"
+        self.wake()
+        launcherd.wake_tick(self.st)
+        self.assertEqual(self.bus.launches(), [{"id": APP, "params": {"reason": "home"}}])
+        self.bus.foreground = APP
+        self.tick()
+        self.assertEqual(len(self.bus.launches()), 1)
+        self.assertEqual(self.st.wake_until, 0.0)
+
+    def test_input_that_comes_late_over_the_hub(self):
+        self.bus.foreground = APP
+        self.wake()
+        launcherd.wake_tick(self.st)
+        self.assertEqual(self.bus.launches(), [])
+        self.clock += 1
+        self.bus.foreground = "com.webos.app.livetv"
+        launcherd.wake_tick(self.st)
+        self.assertEqual(len(self.bus.launches()), 1)
+
+    def test_input_chosen_after_the_wake_stays(self):
+        self.bus.foreground = APP
+        self.wake()
+        self.tick()
+        self.bus.foreground = "com.webos.app.hdmi1"
+        self.power("Active")                                    # webOS repeats the state now and then
+        self.tick()
+        self.assertEqual(self.bus.launches(), [])
+
+    def test_app_button_or_cast_that_woke_the_tv_stays(self):
+        self.bus.foreground = ""                                # nothing in front yet
+        self.wake()
+        launcherd.wake_tick(self.st)
+        self.assertEqual(self.bus.launches(), [])
+        self.bus.foreground = "netflix"
+        self.tick()
+        self.assertEqual(self.bus.launches(), [])
+        self.assertEqual(self.st.wake_until, 0.0)
+
+    def test_nothing_in_front_until_the_end_opens_the_hub_once(self):
+        self.bus.foreground = ""
+        self.wake()
+        self.tick(launcherd.WAKE_WINDOW + 5)
+        self.assertEqual(len(self.bus.launches()), 1)
+        self.assertEqual(self.st.wake_until, 0.0)
+
+    def test_screen_off_and_a_daemon_start_are_no_wake(self):
+        self.bus.foreground = "com.webos.app.hdmi1"
+        self.power("Active")                                    # first reply of the subscription
+        for state in ("Screen Off", "Screen Saver"):
+            self.power(state)
+            self.power("Active")
+        self.power("Active", processing="Request Power Off")
+        self.assertEqual(self.st.wake_until, 0.0)
+
+    def test_paused_leaves_the_input_alone(self):
+        self.touch(launcherd.OFF_FLAG)
+        self.bus.foreground = "com.webos.app.hdmi1"
+        self.wake()
+        self.tick()
+        self.assertEqual(self.bus.launches(), [])
+
+    def test_off_again_ends_the_wake(self):
+        self.bus.foreground = "com.webos.app.hdmi1"
+        self.wake()
+        self.power("Active Standby")
+        self.assertEqual(self.st.wake_until, 0.0)
+
+    def test_input_shown_by_the_wake_is_not_counted_as_usage(self):
+        launcherd.KNOWN.add("com.webos.app.hdmi1")
+        self.power("Active Standby")
+        ev = {"appId": "com.webos.app.hdmi1", "event": "foreground"}
+        launcherd.on_life_event(self.st, ev)
+        self.power("Active")
+        self.st.last_fg = None
+        launcherd.on_life_event(self.st, ev)
+        self.assertEqual(self.st.usage, {})
+
+
 class HomeKeyTest(LauncherdBase):
     def test_patch_and_restore(self):
         st = launcherd.State()
@@ -466,6 +572,23 @@ class DaemonLoopTest(LauncherdBase):
 
         self.run_daemon(scenario)
         self.assertIn("daemon stop", self.log_text())
+
+    def test_wake_from_standby_in_the_real_loop(self):
+        def scenario(life):
+            power = PipeSubscription.registry[launcherd.POWER_STATE]
+            self.bus.foreground = "com.webos.app.hdmi1"
+            power.send({"returnValue": True, "state": "Active Standby", "subscribed": True})
+            time.sleep(0.3)
+            self.assertEqual(self.bus.launches(), [])
+            power.send({"state": "Active"})
+            self.assertTrue(self.wait_for(lambda: self.bus.launches()))
+            self.bus.foreground = APP
+            time.sleep(launcherd.WAKE_SETTLED + 2 * launcherd.WAKE_CHECK)
+            n = len(self.bus.launches())
+            self.assertLess(self.idle_selects(1.0), 15)
+            self.assertEqual(len(self.bus.launches()), n)
+
+        self.run_daemon(scenario)
 
     def test_nag_retries_while_lg_home_stays(self):
         def scenario(life):

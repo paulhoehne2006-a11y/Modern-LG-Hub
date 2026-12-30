@@ -85,6 +85,14 @@ USAGE_PERSIST = '/var/lib/webosbrew/custom-launcher-usage.json'   # survives rei
 USAGE_HALF_LIFE = 45 * 86400        # a launch counts half as much after 45 days
 USAGE_FLUSH_DELAY = 5.0             # seconds; batches writes, keeps the order fresh when returning home
 BOOT_QUIET = 150                    # ignore app switches this long after a boot start (TV starts Live TV itself)
+# Switching the TV on usually only ends standby: no boot, no Home key, and webOS shows the last input.
+POWER_STATE = 'luna://com.webos.service.tvpower/power/getPowerState'
+POWER_OFF_STATES = ('active standby', 'suspend', 'power off')
+WAKE_INPUTS = ('com.webos.app.hdmi1', 'com.webos.app.hdmi2', 'com.webos.app.hdmi3',
+               'com.webos.app.hdmi4', 'com.webos.app.livetv')
+WAKE_WINDOW = 20.0                  # s after switching on in which an input gives way to the launcher
+WAKE_CHECK = 1.0                    # s between two looks at the foreground app in that window
+WAKE_SETTLED = 3.0                  # the launcher stayed in front this long: done, inputs are the owner's choice
 # Starting order on a fresh install, replaced by real usage within days
 USAGE_SEED = (('netflix', 3.0), ('spotify-beehive', 2.8), ('com.webos.app.hdmi1', 2.6),
               ('youtube.leanback.v4', 2.4), ('amazon', 2.2), ('com.disney.disneyplus-prod', 2.0),
@@ -462,6 +470,10 @@ class State:
     last_fg = None         # app that was in front before the current event
     started = 0.0
     quiet = 0.0
+    tv_off = False            # the TV is in standby (on_power_event)
+    wake_until = 0.0          # just switched on: watch the foreground app until then (0 = not watching)
+    wake_at = 0.0             # next look
+    wake_hub_since = 0.0      # since when the launcher has been in front after switching on
     home_key_direct = False   # compositor's Home key opens the launcher itself (set_home_key)
 
     def __init__(self):
@@ -511,7 +523,8 @@ def on_life_event(st, ev):
         return
     now, wall = time.monotonic(), time.time()
     if event == 'foreground':
-        if app in KNOWN and app != st.last_fg and wall - st.started >= st.quiet and st.usage is not None:
+        by_wake = app in WAKE_INPUTS and (st.tv_off or st.wake_until)      # shown by the TV, not chosen
+        if app in KNOWN and not by_wake and app != st.last_fg and wall - st.started >= st.quiet and st.usage is not None:
             usage_record(st.usage, app, wall)
             st.usage_dirty_at = st.usage_dirty_at or now + USAGE_FLUSH_DELAY
         st.last_fg = app
@@ -550,6 +563,61 @@ def on_life_event(st, ev):
         st.nag_left = 0
         if app == APP_ID:
             st.burst = []
+
+
+def wake_begin(st):
+    now = time.monotonic()
+    st.wake_until, st.wake_at, st.wake_hub_since = now + WAKE_WINDOW, now, 0.0
+
+
+def on_power_event(st, ev):
+    """Notice that the TV was switched on (remote, phone, Echo Show: all look the same here)."""
+    state = str(ev.get('state') or '').lower()
+    if state in POWER_OFF_STATES:
+        if not st.tv_off:
+            log('TV off (%s)' % state)
+        st.tv_off, st.wake_until = True, 0.0
+    elif state == 'active' and not ev.get('processing') and st.tv_off:     # processing = still on its way
+        st.tv_off = False
+        log('TV switched on')
+        wake_begin(st)
+
+
+def wake_tick(st):
+    """One look at the foreground app after switching on: an input gives way to the launcher.
+
+    Any other app stays: then the TV was switched on with its button (Netflix) or by a cast.
+    The TV may bring the input up late, so this goes on until the launcher has stayed in front.
+    """
+    now = time.monotonic()
+    st.wake_at = now + WAKE_CHECK
+    if not redirect_wanted(st):
+        st.wake_until = 0.0
+        return
+    try:
+        app = luna_call(SAM + 'getForegroundAppInfo', {}, timeout=3).get('appId') or ''
+    except Exception as e:
+        log('wake: foreground app unknown: %r' % (e,))
+        app = ''
+    last_look = now + WAKE_CHECK >= st.wake_until
+    if app == APP_ID:
+        st.wake_hub_since = st.wake_hub_since or now
+        if now - st.wake_hub_since >= WAKE_SETTLED:
+            st.wake_until = 0.0
+            return
+    else:
+        st.wake_hub_since = 0.0
+        # nothing in front, LG's start cover or LG home (on_life_event redirects it): wait and see
+        undecided = app in ('', 'com.webos.coverUI', LG_HOME)
+        if app in WAKE_INPUTS or (undecided and last_look):
+            log('wake: %s in front -> %s' % (app or 'nothing', APP_ID))
+            launch_launcher(close_home=(app == LG_HOME))
+        elif not undecided:
+            log('wake: %s stays in front' % app)
+            st.wake_until = 0.0
+            return
+    if last_look:
+        st.wake_until = 0.0
 
 
 class VoiceKeyWatch:
@@ -832,7 +900,7 @@ def watchdog(st, subs):
 
 def kill_stale_subscriptions():
     """luna-send children survive a kill -9 of the daemon: remove them before subscribing again."""
-    wanted = (SAM + 'getAppLifeEvents', SAM + 'listApps')
+    wanted = (SAM + 'getAppLifeEvents', SAM + 'listApps', POWER_STATE)
     for name in os.listdir('/proc'):
         if not name.isdigit() or int(name) == os.getpid():
             continue
@@ -887,10 +955,12 @@ def daemon(boot):
     if boot and not paused():
         launch_launcher()
         log('launcher brought to front (boot)')
+        wake_begin(st)                     # the TV may still put its last input on top
 
     life = Subscription(SAM + 'getAppLifeEvents', {'subscribe': True})
     applist = Subscription(SAM + 'listApps', {'subscribe': True})
-    subs = (life, applist)
+    power = Subscription(POWER_STATE, {'subscribe': True})
+    subs = (life, applist, power)
     voice = VoiceKeyWatch()
     mono = time.monotonic()
     refresh_at = mono + 60 if boot else 0.0          # store apps can be mounted late at boot
@@ -937,6 +1007,8 @@ def daemon(boot):
                 st.nag_left -= 1
                 st.nag_at = now + 0.8
                 launch_launcher()
+            if st.wake_until and now >= st.wake_at:
+                wake_tick(st)
             if st.usage_dirty_at and now >= st.usage_dirty_at:
                 st.usage_dirty_at = 0.0
                 usage_flush(st.usage)
@@ -953,7 +1025,7 @@ def daemon(boot):
                     refresh_fails = 0
             if now >= watch_at:
                 watch_at = now + WATCHDOG_SECONDS
-                watchdog(st, subs)
+                watchdog(st, (life, applist))
             if now >= guard_at:
                 guard_at = now + GUARD_SECONDS
                 guard_tick(st)
@@ -972,6 +1044,8 @@ def daemon(boot):
                 waits.append(max(st.nag_at - now, 0.0))
             if st.allow_home:
                 waits.append(max(st.allow_since + ALLOW_MAX - now, 0.0))
+            if st.wake_until:
+                waits.append(max(st.wake_at - now, 0.0))
             if refresh_at:
                 waits.append(max(refresh_at - now, 0.0))
             if st.usage_dirty_at:
@@ -1016,6 +1090,8 @@ def daemon(boot):
                     sub.backoff = 1.0
                     if sub is life:
                         on_life_event(st, obj)
+                    elif sub is power:
+                        on_power_event(st, obj)
                     elif first_applist:                      # the initial reply is the current state
                         first_applist = False
                     else:                                    # an app was installed/removed/updated: refresh soon
