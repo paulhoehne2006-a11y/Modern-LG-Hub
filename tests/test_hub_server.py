@@ -438,6 +438,12 @@ class HubServerTest(unittest.TestCase):
         self.assertTrue(t["success"])
         self._compare_fixture("status.json", body)
 
+    def test_power_off_names_a_reason(self):
+        # LG's power service wants to know who switches off; every known caller sends remoteKey
+        code, body, _ = self.post("/api/quick", {"action": "power_off"})
+        self.assertEqual((code, body["success"]), (200, True))
+        self.assertIn(("luna://com.webos.service.tvpower/power/powerOff", {"reason": "remoteKey"}), self.luna.calls)
+
     def test_status_tells_cpu_load(self):
         stat = os.path.join(self.tmp, "stat")
 
